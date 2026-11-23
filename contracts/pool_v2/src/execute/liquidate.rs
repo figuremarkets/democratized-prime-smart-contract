@@ -141,7 +141,7 @@ pub const ASSERT_OWNER_UNPRICEABLE_ERR: &str =
 /// doc for flow.
 
 #[derive(Clone, Copy)]
-pub(crate) struct LiquidationPreview<'a> {
+pub(crate) struct LiquidationInputs<'a> {
     pub storage: &'a dyn Storage,
     pub querier: &'a QuerierWrapper<'a>,
     pub block_time: Timestamp,
@@ -151,21 +151,24 @@ pub(crate) struct LiquidationPreview<'a> {
     pub borrower: &'a str,
     pub signed_seize: &'a BTreeMap<String, Uint128>,
     pub min_collateral_out: Option<&'a BTreeMap<String, Uint128>>,
-    /// Attached coins for `Liquidate`, or the numeric `sent` on the quote.
-    pub sent: PreviewSent<'a>,
+    /// Coins on a `Liquidate` message, or the numeric `sent` on the quote.
+    pub sent: LendingSent<'a>,
     /// Runs the permissionless owner gate when set. The quote leaves this empty.
     pub owner_sender: Option<&'a Addr>,
 }
 
-/// Where the lending amount comes from. The coin check stays at the same point in
-/// the shared checks as `Liquidate` used before the quote existed.
+/// Lending-denom amount offered for repayment, before the fit rule lowers it.
+///
+/// `Funds` is the coins on a `Liquidate` message. `Amount` is the `sent` field on
+/// `GetDirectedFillQuote`. The coin check for `Funds` stays after the liquidatable gate.
 #[derive(Clone, Copy)]
-pub(crate) enum PreviewSent<'a> {
-    Attached(&'a MessageInfo),
+pub(crate) enum LendingSent<'a> {
+    Funds(&'a MessageInfo),
     Amount(u128),
 }
 
-pub(crate) struct PreviewedLiquidation {
+/// Amounts decided by [`plan_liquidation`], before `Liquidate` writes them.
+pub(crate) struct LiquidationPlan {
     pub borrower_key: String,
     pub debt_payoff: u128,
     pub sent_u128: u128,
@@ -184,14 +187,15 @@ pub(crate) struct PreviewedLiquidation {
     pub stored_offer: Option<crate::model::directed_sale::DirectedSaleOfferV1>,
 }
 
-/// Pre-write liquidation checks shared by `Liquidate` and `GetDirectedFillQuote`.
+/// Decide the liquidation `Liquidate` would store, or return the error that rejects it.
 ///
+/// Shared by `Liquidate` and `GetDirectedFillQuote`. Nothing is written.
 /// `owner_sender` runs the permissionless owner gate. The quote passes `None`.
 /// `LiquidationAccess` is not checked here.
-pub(crate) fn preview_liquidation(
-    input: &LiquidationPreview,
-) -> Result<PreviewedLiquidation, ContractError> {
-    let LiquidationPreview {
+pub(crate) fn plan_liquidation(
+    input: &LiquidationInputs,
+) -> Result<LiquidationPlan, ContractError> {
+    let LiquidationInputs {
         storage,
         querier,
         block_time,
@@ -275,10 +279,10 @@ pub(crate) fn preview_liquidation(
     // The coin check stays here, after the liquidatable gate, so an earlier rejection
     // still wins when the attached funds are also wrong.
     let sent_u128 = match sent {
-        PreviewSent::Attached(info) => {
+        LendingSent::Funds(info) => {
             validate_single_coin_denom(info, &contract.lending_denom, Uint128::one())?.u128()
         }
-        PreviewSent::Amount(amount) => amount,
+        LendingSent::Amount(amount) => amount,
     };
     // LTV/health use floor debt; cancelling all scaled units requires and collects ceil(s · bi).
     // The directed-fill flag above used the signed map. The fit may shrink both the seize
@@ -534,7 +538,7 @@ pub(crate) fn preview_liquidation(
         0u128
     };
 
-    Ok(PreviewedLiquidation {
+    Ok(LiquidationPlan {
         borrower_key: borrower_key.to_string(),
         debt_payoff,
         sent_u128,
@@ -573,7 +577,7 @@ pub fn liquidate(
     }
     let borrower_addr = deps.api.addr_validate(borrower.trim())?;
     let mut reserve = update_reserve_indexes(deps.storage, &env, &contract.rate_params)?;
-    let plan = preview_liquidation(&LiquidationPreview {
+    let plan = plan_liquidation(&LiquidationInputs {
         storage: deps.storage,
         querier: &deps.querier,
         block_time: env.block.time,
@@ -583,7 +587,7 @@ pub fn liquidate(
         borrower: borrower_addr.as_str(),
         signed_seize: collateral_to_seize,
         min_collateral_out,
-        sent: PreviewSent::Attached(&info),
+        sent: LendingSent::Funds(&info),
         owner_sender: Some(&info.sender),
     })?;
     let borrower_key_owned = plan.borrower_key;

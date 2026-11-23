@@ -3,7 +3,7 @@
 //! Indexes are accrued in memory. Nothing is stored. `LiquidationAccess` and the
 //! permissionless owner gate are not applied.
 
-use crate::execute::liquidate::{preview_liquidation, LiquidationPreview, PreviewSent};
+use crate::execute::liquidate::{plan_liquidation, LendingSent, LiquidationInputs};
 use crate::model::DirectedFillQuoteResponseV1;
 use crate::model::QueryError;
 use crate::storage::get_contract_state_v1;
@@ -21,7 +21,7 @@ pub fn query_directed_fill_quote(
 ) -> Result<Binary, QueryError> {
     let contract = get_contract_state_v1(deps.storage)?;
     let reserve = compute_effective_reserve(deps.storage, env.block.time, &contract.rate_params)?;
-    let plan = preview_liquidation(&LiquidationPreview {
+    let plan = plan_liquidation(&LiquidationInputs {
         storage: deps.storage,
         querier: &deps.querier,
         block_time: env.block.time,
@@ -31,7 +31,7 @@ pub fn query_directed_fill_quote(
         borrower: &borrower,
         signed_seize: collateral_to_seize,
         min_collateral_out,
-        sent: PreviewSent::Amount(sent.u128()),
+        sent: LendingSent::Amount(sent.u128()),
         owner_sender: None,
     })?;
     let response = DirectedFillQuoteResponseV1 {
