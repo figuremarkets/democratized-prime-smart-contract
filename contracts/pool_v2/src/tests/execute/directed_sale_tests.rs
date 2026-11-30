@@ -1739,6 +1739,38 @@ fn fit_two_assets_share_one_ratio() {
 }
 
 #[test]
+fn fit_rounding_shortfall_lowers_repay_and_keeps_floored_amounts() {
+    let (mut deps, env) = setup_two_asset_borrower();
+    let mut signed = BTreeMap::new();
+    signed.insert(COLLATERAL_DENOM.to_string(), Uint128::new(300));
+    signed.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(400));
+    set_offer(&mut deps, &env, BORROWER, signed.clone(), future(&env)).unwrap();
+    // Basket is $900. Sent 47, cap $47.94.
+    // floor(300 * 47.94 / 900) = 15, floor(400 * 47.94 / 900) = 21, worth $46.50.
+    // The repayment drops to 46. Neither amount is rounded back up.
+    let res = liquidate_fit(
+        &mut deps,
+        &env,
+        47,
+        signed,
+        mins(&[(COLLATERAL_DENOM, 1), (UNRELIABLE_COLLATERAL, 1)]),
+    )
+    .expect("shortfall lowers repay");
+    assert_eq!(attr(&res, ATTRIBUTE_AMOUNT), "46");
+    assert_eq!(
+        bank_amounts(&res),
+        vec![
+            vec![coin(15, COLLATERAL_DENOM), coin(21, UNRELIABLE_COLLATERAL),],
+            coins(1, LENDING_DENOM),
+        ]
+    );
+    assert_eq!(
+        get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
+        554
+    );
+}
+
+#[test]
 fn fit_one_asset_below_its_floor_reverts_the_whole_fill() {
     let (mut deps, env) = setup_two_asset_borrower();
     let offer = two_asset_amounts(400);

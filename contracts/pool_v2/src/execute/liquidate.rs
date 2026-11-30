@@ -65,13 +65,15 @@
 //! to the execution price before the band.
 //!
 //! **Execution-price fit:** `min_collateral_out` makes `collateral_to_seize` a maximum.
-//! Repayment is `min(sent, debt payoff, floor of the signed basket in lending denom)`.
+//! Repayment starts at `min(sent, debt payoff, floor of the signed basket in lending denom)`.
 //! Each signed amount becomes `floor(amount × cap / basket USD)`, where `cap` is that
-//! repayment's USD times `liquidation_bonus_rate`. A zero result is dropped. A missing
-//! price or an overflow reverts the fill. Each final amount must be at least its minimum
-//! (a missing key is zero). If the repayment falls below `min(sent, debt payoff)` and the
-//! post-state would be bad debt, the fill reverts and no write-off is booked. The
-//! directed-fill flag stays the one decided from the signed map.
+//! repayment's USD times `liquidation_bonus_rate`. Amounts are not increased. When the
+//! floored amounts are worth less than the repayment, the repayment is lowered to the
+//! floored lending value of those amounts. A zero result is dropped. A missing price or
+//! an overflow reverts the fill. Each final amount must be at least its minimum (a missing
+//! key is zero). If the repayment falls below `min(sent, debt payoff)` and the post-state
+//! would be bad debt, the fill reverts and no write-off is booked. The directed-fill flag
+//! stays the one decided from the signed map.
 //!
 //! **Flow (see numbered sections in `liquidate`):** auth → debt/collateral checks → prices →
 //! directed-fill match → liquidatable (unless directed) → lending price → sent funds → fit when `min_collateral_out` is set → scaled repay → per-asset checks and dry-run
@@ -828,8 +830,10 @@ fn require_owner_for_unpriceable(
 }
 
 /// Scale `signed` so it is worth at most `repay_before_fit` times the bonus, and cap the
-/// repayment by the basket's floored lending-denom value. `min_out` cancels the fill when
-/// any final amount is short; it is not the amount seized.
+/// repayment by the basket's floored lending-denom value. When the floored amounts are worth
+/// less than that repayment, lower it to the floored lending value of those amounts. Amounts
+/// are not increased. `min_out` cancels the fill when any final amount is short; it is not
+/// the amount seized.
 fn fit_seize_to_execution_price(
     signed: &BTreeMap<String, Uint128>,
     min_out: &BTreeMap<String, Uint128>,
@@ -877,6 +881,33 @@ fn fit_seize_to_execution_price(
             illegal_argument(format!("Seized {asset_id} is below min_collateral_out"))
         );
     }
+    // Rounding each asset down can leave the seize worth less than `actual_repay`. Collect
+    // the greatest lending amount that is still worth no more than the seize. Never add a
+    // unit back: that would pay the liquidator more collateral.
+    let mut seized_usd = Decimal256::zero();
+    for (asset_id, amount) in &scaled {
+        let Some(price) = prices.get(asset_id) else {
+            return Err(fit_unchanged());
+        };
+        let Ok(value) = price.value_usd(amount.u128()) else {
+            return Err(fit_unchanged());
+        };
+        let Ok(sum) = seized_usd.checked_add(value) else {
+            return Err(fit_unchanged());
+        };
+        seized_usd = sum;
+    }
+    let Ok(repay_value_usd) = lending_price.value_usd(actual_repay) else {
+        return Err(fit_unchanged());
+    };
+    let actual_repay = if seized_usd < repay_value_usd {
+        let Ok(covered) = lending_price.amount_from_usd_floor(seized_usd) else {
+            return Err(fit_unchanged());
+        };
+        actual_repay.min(covered)
+    } else {
+        actual_repay
+    };
     Ok((scaled, actual_repay))
 }
 
