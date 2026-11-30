@@ -3,12 +3,12 @@
 use crate::model::contract_state::ContractStateV1;
 use crate::model::error::ContractError;
 use crate::model::{Denom, OperationalState, RateParamsV1};
-use crate::tests::query::common::{LIQUIDATOR, OWNER};
+use crate::tests::query::common::{LIQUIDATOR, OWNER, SOME_USER};
 use crate::utils::assert_liquidator;
 use cosmwasm_std::{Addr, Decimal256, Uint128};
 use std::str::FromStr;
 
-fn contract_state_with_liquidator(liquidator: Option<&str>) -> ContractStateV1 {
+fn contract_state_with_liquidators(liquidators: &[&str]) -> ContractStateV1 {
     ContractStateV1 {
         contract_name: "test".to_string(),
         description: "".to_string(),
@@ -38,26 +38,25 @@ fn contract_state_with_liquidator(liquidator: Option<&str>) -> ContractStateV1 {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: Some(Addr::unchecked(OWNER)),
-        liquidator: liquidator.map(Addr::unchecked),
+        liquidator: None,
+        liquidators: liquidators.iter().copied().map(Addr::unchecked).collect(),
         max_liquidation_staleness_seconds: 3600,
         liquidation_access: Default::default(),
     }
 }
 
 #[test]
-fn assert_liquidator_succeeds_for_liquidator_sender() {
-    let state = contract_state_with_liquidator(Some(LIQUIDATOR));
-    assert_liquidator(
-        &state,
-        &Addr::unchecked(LIQUIDATOR),
-        "only liquidator allowed",
-    )
-    .expect("liquidator sender should pass");
+fn assert_liquidator_succeeds_for_each_listed_sender() {
+    let state = contract_state_with_liquidators(&[LIQUIDATOR, SOME_USER]);
+    for sender in [LIQUIDATOR, SOME_USER] {
+        assert_liquidator(&state, &Addr::unchecked(sender), "only liquidator allowed")
+            .unwrap_or_else(|err| panic!("listed sender {} should pass: {:?}", sender, err));
+    }
 }
 
 #[test]
-fn assert_liquidator_fails_for_non_liquidator_sender() {
-    let state = contract_state_with_liquidator(Some(LIQUIDATOR));
+fn assert_liquidator_fails_for_sender_not_in_list() {
+    let state = contract_state_with_liquidators(&[LIQUIDATOR]);
     let err =
         assert_liquidator(&state, &Addr::unchecked(OWNER), "only liquidator allowed").unwrap_err();
 
@@ -68,8 +67,8 @@ fn assert_liquidator_fails_for_non_liquidator_sender() {
 }
 
 #[test]
-fn assert_liquidator_fails_when_liquidator_unset() {
-    let state = contract_state_with_liquidator(None);
+fn assert_liquidator_fails_when_list_empty() {
+    let state = contract_state_with_liquidators(&[]);
     let err =
         assert_liquidator(&state, &Addr::unchecked(OWNER), "only liquidator allowed").unwrap_err();
 

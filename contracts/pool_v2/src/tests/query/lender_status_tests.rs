@@ -46,6 +46,7 @@ fn get_lender_status_after_set_require_commit_true() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");

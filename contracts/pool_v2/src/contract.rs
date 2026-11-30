@@ -128,6 +128,7 @@ pub fn execute(
             bad_debt_loss_allocation,
             custodian,
             liquidator,
+            liquidators,
             max_liquidation_staleness_seconds,
             liquidation_access,
         } => update_contract_config(
@@ -146,6 +147,7 @@ pub fn execute(
                 bad_debt_loss_allocation,
                 custodian,
                 liquidator,
+                liquidators,
                 max_liquidation_staleness_seconds,
                 liquidation_access,
             },
@@ -229,17 +231,23 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, Co
     }
 
     let mut contract_state = get_contract_state_v1(deps.storage)?;
-    if let Some(liquidator) = liquidator_from_msg {
-        contract_state.liquidator = Some(liquidator.clone());
+    if contract_state.liquidators.is_empty() {
+        let seeded = if let Some(liquidator) = liquidator_from_msg {
+            liquidator
+        } else if let Some(stored) = contract_state.liquidator.clone() {
+            stored
+        } else {
+            get_ownership(deps.storage)?
+                .owner
+                .ok_or_else(|| illegal_state("contract owner not set after migration"))?
+        };
+        contract_state.liquidators = vec![seeded.clone()];
+        contract_state.liquidator = None;
         set_contract_state_v1(deps.storage, &contract_state)?;
-        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, liquidator);
-    } else if contract_state.liquidator.is_none() {
-        let owner = get_ownership(deps.storage)?
-            .owner
-            .ok_or_else(|| illegal_state("contract owner not set after migration"))?;
-        contract_state.liquidator = Some(owner.clone());
+        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, seeded);
+    } else {
+        contract_state.liquidator = None;
         set_contract_state_v1(deps.storage, &contract_state)?;
-        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, owner);
     }
 
     Ok(response)

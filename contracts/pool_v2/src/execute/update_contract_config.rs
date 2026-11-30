@@ -9,6 +9,7 @@
 //! Permissionless liquidation additionally requires **immediate** allocation and a zero deficit.
 
 use crate::constants::{ATTRIBUTE_ACTION_NAME, ATTRIBUTE_CONTRACT_STATE_JSON};
+use crate::model::contract_state::validate_liquidator_list;
 use crate::model::error::{illegal_argument, invalid_funds, ContractError};
 use crate::model::{
     ensure_permissionless_config, BadDebtLossAllocation, LiquidationAccess,
@@ -37,6 +38,7 @@ pub struct UpdateContractConfigParams {
     pub bad_debt_loss_allocation: Option<BadDebtLossAllocation>,
     pub custodian: Option<String>,
     pub liquidator: Option<String>,
+    pub liquidators: Option<Vec<String>>,
     pub max_liquidation_staleness_seconds: Option<u64>,
     pub liquidation_access: Option<LiquidationAccess>,
 }
@@ -67,12 +69,30 @@ pub fn update_contract_config(
         || params.bad_debt_loss_allocation.is_some()
         || params.custodian.is_some()
         || params.liquidator.is_some()
+        || params.liquidators.is_some()
         || params.max_liquidation_staleness_seconds.is_some()
         || params.liquidation_access.is_some();
     ensure!(
         has_any,
         illegal_argument("At least one config field must be provided")
     );
+
+    // Resolve the liquidator list before any other field is applied so a rejected
+    // list (or both fields set) leaves stored state unchanged.
+    match (&params.liquidator, &params.liquidators) {
+        (Some(_), Some(_)) => {
+            return Err(illegal_argument("set liquidator or liquidators, not both"));
+        }
+        (None, Some(list)) => {
+            contract.liquidators = validate_liquidator_list(deps.api, list)?;
+            contract.liquidator = None;
+        }
+        (Some(one), None) => {
+            contract.liquidators = validate_liquidator_list(deps.api, &[one.clone()])?;
+            contract.liquidator = None;
+        }
+        (None, None) => {}
+    }
 
     if let Some(v) = params.margin_rate {
         contract.margin_rate = v;
@@ -137,10 +157,6 @@ pub fn update_contract_config(
     if let Some(new_custodian) = params.custodian {
         let new_custodian = deps.api.addr_validate(new_custodian.trim())?;
         contract.custodian = Some(new_custodian);
-    }
-    if let Some(new_liquidator) = params.liquidator {
-        let new_liquidator = deps.api.addr_validate(new_liquidator.trim())?;
-        contract.liquidator = Some(new_liquidator);
     }
     if let Some(v) = params.max_liquidation_staleness_seconds {
         contract.max_liquidation_staleness_seconds = v;

@@ -11,7 +11,6 @@
     "lending_denom",
     "liquidation_bonus_rate",
     "liquidation_rate",
-    "liquidator",
     "margin_rate",
     "max_borrower_collateral_types",
     "min_borrow",
@@ -89,8 +88,23 @@
       "$ref": "#/definitions/Decimal256"
     },
     "liquidator": {
-      "description": "The account authorized to liquidate when liquidation access is restricted.",
-      "type": "string"
+      "description": "One address authorized to liquidate when access is restricted. Exactly one of `liquidator` or `liquidators` must be set.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "liquidators": {
+      "description": "Addresses authorized to liquidate when access is restricted, stored in this order. Exactly one of `liquidator` or `liquidators` must be set. At most [`crate::model::MAX_LIQUIDATORS`].",
+      "default": null,
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     },
     "margin_rate": {
       "$ref": "#/definitions/Decimal256"
@@ -229,7 +243,7 @@
       "description": "Who may call [`crate::msg::ExecuteMsg::Liquidate`]. Default remains liquidator-only. [`Self::Permissionless`] requires last-known ≤ [`MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS`], [`BadDebtLossAllocation::ImmediateLiquidityIndexHaircut`], and `deficit_underlying == 0` (see [`ensure_permissionless_config`]). Unpriceable collateral that is load-bearing (counting last-known of dropped feeds would make the position not liquidatable, or a dropped feed has no stored quote) still requires the owner. Paused still blocks Liquidate for everyone.",
       "oneOf": [
         {
-          "description": "Only the configured liquidator may liquidate.",
+          "description": "Only an address in the liquidator list may liquidate.",
           "type": "string",
           "enum": [
             "liquidator_only"

@@ -147,8 +147,13 @@ pub enum ExecuteMsg {
         bad_debt_loss_allocation: Option<BadDebtLossAllocation>,
         /// If provided, custodianship will be transferred to the given account.
         custodian: Option<String>,
-        /// If provided, changes the account authorized for restricted liquidations.
+        /// If provided, replaces the liquidator list with this one address and stores `lqr` as null.
+        /// Cannot be set together with `liquidators`.
         liquidator: Option<String>,
+        /// If provided, replaces the liquidator list in this order and stores `lqr` as null.
+        /// Cannot be set together with `liquidator`. Omitted leaves the stored list unchanged.
+        #[serde(default)]
+        liquidators: Option<Vec<String>>,
         /// Seconds past oracle expiration after which a stored price is unpriceable for
         /// liquidation. Omitted / JSON `null` = no change. `0` disables last-known. Must be
         /// ≤ [`crate::model::MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS`] (liquidator-only) or

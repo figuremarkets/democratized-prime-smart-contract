@@ -406,11 +406,22 @@
               ]
             },
             "liquidator": {
-              "description": "If provided, changes the account authorized for restricted liquidations.",
+              "description": "If provided, replaces the liquidator list with this one address and stores `lqr` as null. Cannot be set together with `liquidators`.",
               "type": [
                 "string",
                 "null"
               ]
+            },
+            "liquidators": {
+              "description": "If provided, replaces the liquidator list in this order and stores `lqr` as null. Cannot be set together with `liquidator`. Omitted leaves the stored list unchanged.",
+              "default": null,
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
             },
             "margin_rate": {
               "anyOf": [
@@ -852,7 +863,7 @@
       "description": "Who may call [`crate::msg::ExecuteMsg::Liquidate`]. Default remains liquidator-only. [`Self::Permissionless`] requires last-known ≤ [`MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS`], [`BadDebtLossAllocation::ImmediateLiquidityIndexHaircut`], and `deficit_underlying == 0` (see [`ensure_permissionless_config`]). Unpriceable collateral that is load-bearing (counting last-known of dropped feeds would make the position not liquidatable, or a dropped feed has no stored quote) still requires the owner. Paused still blocks Liquidate for everyone.",
       "oneOf": [
         {
-          "description": "Only the configured liquidator may liquidate.",
+          "description": "Only an address in the liquidator list may liquidate.",
           "type": "string",
           "enum": [
             "liquidator_only"

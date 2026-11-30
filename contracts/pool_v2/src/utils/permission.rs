@@ -27,21 +27,23 @@ pub fn assert_custodian(
     Ok(())
 }
 
-/// Asserts the sender is the designated liquidator for the contract.
+/// Asserts the sender is in the contract liquidator list.
+/// An empty list fails with `contract liquidator not set`. The owner is not implicit.
 pub fn assert_liquidator(
     contract_state: &ContractStateV1,
     sender: &Addr,
     not_liquidator_message: impl AsRef<str>,
 ) -> Result<(), ContractError> {
-    let liquidator =
-        contract_state
-            .liquidator
-            .as_ref()
-            .ok_or_else(|| ContractError::NotAuthorizedError {
-                message: "contract liquidator not set".to_owned(),
-            })?;
+    if contract_state.liquidators.is_empty() {
+        return Err(ContractError::NotAuthorizedError {
+            message: "contract liquidator not set".to_owned(),
+        });
+    }
     ensure!(
-        sender == liquidator,
+        contract_state
+            .liquidators
+            .iter()
+            .any(|liquidator| liquidator == sender),
         ContractError::NotAuthorizedError {
             message: not_liquidator_message.as_ref().to_owned()
         }

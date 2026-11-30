@@ -2,21 +2,21 @@
 //! with funds, no fields, and invalid rate combinations.
 
 use crate::constants::{ATTRIBUTE_ACTION_NAME, ATTRIBUTE_CONTRACT_STATE_JSON};
-use crate::contract::execute;
+use crate::contract::{execute, query};
 use crate::execute::set_operational_state::ASSERT_PERMISSION_ERR;
 use crate::execute::update_contract_config::{ACTION, ASSERT_CUSTODIAN_ERR};
 use crate::instantiate::instantiate_contract;
 use crate::model::error::ContractError;
 use crate::model::{
     BadDebtLossAllocation, CollateralAssetV1, Denom, LiquidationAccess, OperationalState,
-    RateParamsV1, MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS,
+    RateParamsV1, StateResponseV1, MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS, MAX_LIQUIDATORS,
     MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS,
 };
-use crate::msg::{ExecuteMsg, InstantiateMsg, RepoTokenConfig};
+use crate::msg::{ExecuteMsg, InstantiateMsg, QueryMsg, RepoTokenConfig};
 use crate::storage::{get_contract_state_v1, get_reserve_state_v1, set_reserve_state_v1};
 use crate::tests::query::common::{CUSTODIAN, LIQUIDATOR, NEW_CUSTODIAN, OWNER, SOME_USER};
 use cosmwasm_std::testing::{message_info, mock_env, MockApi};
-use cosmwasm_std::{coin, Addr, Decimal256, Response, Uint128};
+use cosmwasm_std::{coin, from_json, Addr, Decimal256, Response, Uint128};
 use cosmwasm_std::{Env, MemoryStorage, OwnedDeps};
 use provwasm_mocks::mock_provenance_dependencies;
 use std::str::FromStr;
@@ -61,7 +61,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: LIQUIDATOR.to_owned(),
+        liquidator: Some(LIQUIDATOR.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }
@@ -105,6 +106,7 @@ fn update_contract_config_succeeds_single_field() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update_contract_config should succeed");
@@ -137,6 +139,7 @@ fn update_contract_config_sets_max_liquidation_staleness_seconds() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update_contract_config should succeed");
@@ -197,6 +200,7 @@ fn update_liquidation_config(
             bad_debt_loss_allocation,
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
 }
@@ -524,6 +528,7 @@ fn update_contract_config_fails_max_liquidation_staleness_exceeds_maximum() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -565,6 +570,7 @@ fn update_contract_config_sets_bad_debt_loss_allocation() {
             bad_debt_loss_allocation: Some(BadDebtLossAllocation::ImmediateLiquidityIndexHaircut),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update bad_debt_loss_allocation");
@@ -601,6 +607,7 @@ fn update_contract_config_rejects_bad_debt_allocation_change_when_deficit_positi
             bad_debt_loss_allocation: Some(BadDebtLossAllocation::ImmediateLiquidityIndexHaircut),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -642,6 +649,7 @@ fn update_contract_config_allows_other_fields_when_deficit_positive() {
             bad_debt_loss_allocation: None,
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("margin_rate update with deficit");
@@ -675,6 +683,7 @@ fn update_contract_config_allows_redundant_bad_debt_allocation_when_deficit_posi
             bad_debt_loss_allocation: Some(BadDebtLossAllocation::DeferredToDeficit),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("no-op bad_debt_loss_allocation with deficit");
@@ -704,6 +713,7 @@ fn update_contract_config_succeeds_multiple_fields() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update_contract_config should succeed");
@@ -740,6 +750,7 @@ fn update_contract_config_succeeds_price_oracle() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update_contract_config should succeed");
@@ -770,6 +781,7 @@ fn update_contract_config_emits_action() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("update_contract_config should succeed");
@@ -808,6 +820,7 @@ fn update_contract_config_fails_for_owner() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -840,6 +853,7 @@ fn update_contract_config_fails_for_non_custodian_user() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -872,6 +886,7 @@ fn update_contract_config_fails_with_funds() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -904,6 +919,7 @@ fn update_contract_config_fails_no_fields() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -938,6 +954,7 @@ fn update_contract_config_fails_margin_not_less_than_liquidation() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -971,6 +988,7 @@ fn update_contract_config_fails_when_liquidation_rate_is_greater_than_one() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1010,6 +1028,7 @@ fn update_contract_config_fails_liquidation_rate_decrease() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1048,6 +1067,7 @@ fn update_contract_config_succeeds_liquidation_rate_increase() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("increasing liquidation_rate should succeed");
@@ -1086,6 +1106,7 @@ fn update_contract_config_succeeds_commit_market_id_set() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id should succeed");
@@ -1118,6 +1139,7 @@ fn update_contract_config_preserves_commit_market_id_when_not_patched() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id should succeed");
@@ -1140,6 +1162,7 @@ fn update_contract_config_preserves_commit_market_id_when_not_patched() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("patch min_lend only should succeed");
@@ -1171,6 +1194,7 @@ fn update_contract_config_fails_bonus_not_gt_one() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1205,6 +1229,7 @@ fn update_contract_config_fails_min_lend_zero() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1239,6 +1264,7 @@ fn update_contract_config_fails_max_borrower_collateral_types_zero() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1273,6 +1299,7 @@ fn update_contract_config_fails_empty_price_oracle() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1308,6 +1335,7 @@ fn update_contract_config_transfers_custodian() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1338,6 +1366,7 @@ fn update_contract_config_old_custodian_denied_after_transfer() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1360,6 +1389,7 @@ fn update_contract_config_old_custodian_denied_after_transfer() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1392,6 +1422,7 @@ fn update_contract_config_new_custodian_succeeds_after_transfer() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1415,6 +1446,7 @@ fn update_contract_config_new_custodian_succeeds_after_transfer() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1445,6 +1477,7 @@ fn update_contract_config_owner_cannot_transfer_custodian() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1480,6 +1513,7 @@ fn update_contract_config_custodian_only_field_succeeds() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1516,6 +1550,7 @@ fn update_contract_config_rejects_invalid_custodian() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some("not_a_valid_address".to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1548,6 +1583,7 @@ fn transferred_custodian_gates_set_operational_state() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(NEW_CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("custodian transfer");
@@ -1602,6 +1638,7 @@ fn update_contract_config_trims_custodian_whitespace() {
             bad_debt_loss_allocation: Default::default(),
             custodian: Some(format!("  {NEW_CUSTODIAN}  ")),
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -1632,12 +1669,14 @@ fn update_contract_config_custodian_updates_liquidator() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: Some(NEW_CUSTODIAN.to_owned()),
+            liquidators: None,
         },
     )
     .expect("custodian may update liquidator");
 
     let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(contract.liquidator, Some(Addr::unchecked(NEW_CUSTODIAN)));
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(NEW_CUSTODIAN)]);
 }
 
 #[test]
@@ -1662,6 +1701,7 @@ fn update_contract_config_owner_cannot_update_liquidator() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: Some(NEW_CUSTODIAN.to_owned()),
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1672,7 +1712,8 @@ fn update_contract_config_owner_cannot_update_liquidator() {
     ));
 
     let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(contract.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
 }
 
 #[test]
@@ -1697,6 +1738,7 @@ fn update_contract_config_non_custodian_cannot_update_liquidator() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: Some(NEW_CUSTODIAN.to_owned()),
+            liquidators: None,
         },
     )
     .unwrap_err();
@@ -1707,5 +1749,202 @@ fn update_contract_config_non_custodian_cannot_update_liquidator() {
     ));
 
     let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(contract.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
+}
+
+fn liquidator_config_msg(
+    margin_rate: Option<Decimal256>,
+    liquidator: Option<String>,
+    liquidators: Option<Vec<String>>,
+) -> ExecuteMsg {
+    ExecuteMsg::UpdateContractConfig {
+        margin_rate,
+        liquidation_rate: None,
+        liquidation_bonus_rate: None,
+        price_oracle_address: None,
+        min_lend: None,
+        min_borrow: None,
+        max_borrower_collateral_types: None,
+        max_liquidation_staleness_seconds: None,
+        liquidation_access: None,
+        commit_market_id: None,
+        bad_debt_loss_allocation: Default::default(),
+        custodian: None,
+        liquidator,
+        liquidators,
+    }
+}
+
+fn lower_margin() -> Decimal256 {
+    Decimal256::from_str("0.70").unwrap()
+}
+
+fn assert_config_unchanged(
+    deps: &OwnedDeps<MemoryStorage, MockApi, provwasm_mocks::MockProvenanceQuerier>,
+) {
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
+    assert_eq!(contract.margin_rate, Decimal256::from_str("0.80").unwrap());
+}
+
+#[test]
+fn update_contract_config_liquidators_replaces_list_and_get_state_keeps_order() {
+    let (mut deps, env) = setup_instantiated();
+    let submitted = vec![format!("  {SOME_USER}  "), LIQUIDATOR.to_owned()];
+
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(None, None, Some(submitted)),
+    )
+    .expect("custodian may replace the liquidator list");
+
+    let bin = query(deps.as_ref(), env, QueryMsg::GetState {}).expect("GetState");
+    let state: StateResponseV1 = from_json(bin).unwrap();
+    assert!(state.contract.liquidator.is_none());
+    assert_eq!(
+        state.contract.liquidators,
+        vec![Addr::unchecked(SOME_USER), Addr::unchecked(LIQUIDATOR)]
+    );
+}
+
+#[test]
+fn update_contract_config_liquidator_alone_replaces_list_with_one_address() {
+    let (mut deps, env) = setup_instantiated();
+
+    execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(None, Some(format!("  {NEW_CUSTODIAN}  ")), None),
+    )
+    .expect("single liquidator replaces the list");
+
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(NEW_CUSTODIAN)]);
+}
+
+#[test]
+fn update_contract_config_omitting_liquidator_fields_leaves_list_unchanged() {
+    let (mut deps, env) = setup_instantiated();
+
+    execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(Some(lower_margin()), None, None),
+    )
+    .expect("other fields still update");
+
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert_eq!(contract.margin_rate, lower_margin());
+    assert!(contract.liquidator.is_none());
+    assert_eq!(contract.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
+}
+
+#[test]
+fn update_contract_config_rejects_liquidator_and_liquidators_together() {
+    let (mut deps, env) = setup_instantiated();
+
+    let err = execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(
+            Some(lower_margin()),
+            Some(NEW_CUSTODIAN.to_owned()),
+            Some(vec![SOME_USER.to_owned()]),
+        ),
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        err,
+        ContractError::IllegalArgumentError { message }
+            if message == "set liquidator or liquidators, not both"
+    ));
+    assert_config_unchanged(&deps);
+}
+
+#[test]
+fn update_contract_config_rejects_empty_duplicate_invalid_and_oversized_lists() {
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (vec![], "liquidators cannot be empty"),
+        (
+            vec![LIQUIDATOR.to_owned(), format!("  {LIQUIDATOR}  ")],
+            "duplicate liquidator",
+        ),
+        (vec!["   ".to_owned()], "liquidator address cannot be empty"),
+        (vec!["not_a_valid_address".to_owned()], "invalid"),
+    ];
+
+    for (list, expected) in cases {
+        let (mut deps, env) = setup_instantiated();
+        let err = execute(
+            deps.as_mut(),
+            env,
+            message_info(&Addr::unchecked(CUSTODIAN), &[]),
+            liquidator_config_msg(Some(lower_margin()), None, Some(list)),
+        )
+        .unwrap_err();
+        match err {
+            ContractError::IllegalArgumentError { message } if expected == "invalid" => {
+                assert!(!message.is_empty());
+            }
+            ContractError::IllegalArgumentError { message } => assert_eq!(message, expected),
+            other => panic!("expected IllegalArgumentError, got {:?}", other),
+        }
+        assert_config_unchanged(&deps);
+    }
+
+    let (mut deps, env) = setup_instantiated();
+    let too_many: Vec<String> = (0..=MAX_LIQUIDATORS)
+        .map(|i| deps.api.addr_make(&format!("liquidator-{i}")).to_string())
+        .collect();
+    assert_eq!(too_many.len(), MAX_LIQUIDATORS + 1);
+    let err = execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(Some(lower_margin()), None, Some(too_many)),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        ContractError::IllegalArgumentError { message }
+            if message == format!("no more than {MAX_LIQUIDATORS} liquidators allowed")
+    ));
+    assert_config_unchanged(&deps);
+}
+
+#[test]
+fn update_contract_config_accepts_max_liquidators_in_submitted_order() {
+    let (mut deps, env) = setup_instantiated();
+    let addrs: Vec<Addr> = (0..MAX_LIQUIDATORS)
+        .map(|i| deps.api.addr_make(&format!("liquidator-{i}")))
+        .collect();
+    let submitted: Vec<String> = addrs.iter().rev().map(|addr| addr.to_string()).collect();
+
+    execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        liquidator_config_msg(None, None, Some(submitted.clone())),
+    )
+    .expect("ten liquidators are allowed");
+
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert!(contract.liquidator.is_none());
+    assert_eq!(
+        contract
+            .liquidators
+            .iter()
+            .map(|addr| addr.to_string())
+            .collect::<Vec<_>>(),
+        submitted
+    );
 }
