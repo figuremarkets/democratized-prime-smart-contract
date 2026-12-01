@@ -95,7 +95,7 @@ pub enum ExecuteMsg {
         collateral_to_seize: BTreeMap<String, Uint128>,
     },
 
-    /// Update supported collateral assets (contract owner).
+    /// Update supported collateral assets (custodian only).
     UpdateSupportedCollateral {
         to_update: Vec<CollateralAssetV1>,
         to_remove: Vec<String>,
@@ -118,18 +118,18 @@ pub enum ExecuteMsg {
     /// Pro-rata `liquidity_index` haircut on `min(max_amount, deficit_underlying)` (contract owner, no funds). Fails if applied loss is not strictly below `total_liquidity` (same as immediate bad-debt haircut).
     SocializeDeficit { max_amount: Uint128 },
 
-    /// Set operational state (contract owner only). Active / Frozen / Paused.
+    /// Set operational state (contract owner or custodian). Active / Frozen / Paused.
     SetOperationalState { state: OperationalState },
 
-    /// Set required lender attributes (contract owner only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.
+    /// Set required lender attributes (custodian only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.
     SetLenderRequiredAttrs { lender_required_attrs: Vec<String> },
 
-    /// Set required borrower attributes (contract owner only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.
+    /// Set required borrower attributes (custodian only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.
     SetBorrowerRequiredAttrs {
         borrower_required_attrs: Vec<String>,
     },
 
-    /// Update contract config (contract owner only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.
+    /// Update contract config (custodian only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.
     UpdateContractConfig {
         margin_rate: Option<Decimal256>,
         liquidation_rate: Option<Decimal256>,
@@ -163,7 +163,7 @@ pub enum ExecuteMsg {
         liquidation_access: Option<LiquidationAccess>,
     },
 
-    /// Update interest rate params (contract owner only). Full replacement; validated same as at instantiate.
+    /// Update interest rate params (custodian only). Full replacement; validated same as at instantiate.
     UpdateRateParams { rate_params: RateParamsV1 },
 
     /// Per-borrower require-commit (contract owner only). `Some(true)` marks the address,
