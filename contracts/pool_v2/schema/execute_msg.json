@@ -164,7 +164,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update supported collateral assets (contract owner).",
+      "description": "Update supported collateral assets (custodian only).",
       "type": "object",
       "required": [
         "update_supported_collateral"
@@ -263,7 +263,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set operational state (contract owner only). Active / Frozen / Paused.",
+      "description": "Set operational state (contract owner or custodian). Active / Frozen / Paused.",
       "type": "object",
       "required": [
         "set_operational_state"
@@ -285,7 +285,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set required lender attributes (contract owner only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.",
+      "description": "Set required lender attributes (custodian only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.",
       "type": "object",
       "required": [
         "set_lender_required_attrs"
@@ -310,7 +310,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set required borrower attributes (contract owner only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.",
+      "description": "Set required borrower attributes (custodian only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.",
       "type": "object",
       "required": [
         "set_borrower_required_attrs"
@@ -335,7 +335,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update contract config (contract owner only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.",
+      "description": "Update contract config (custodian only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.",
       "type": "object",
       "required": [
         "update_contract_config"
@@ -473,7 +473,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update interest rate params (contract owner only). Full replacement; validated same as at instantiate.",
+      "description": "Update interest rate params (custodian only). Full replacement; validated same as at instantiate.",
       "type": "object",
       "required": [
         "update_rate_params"
