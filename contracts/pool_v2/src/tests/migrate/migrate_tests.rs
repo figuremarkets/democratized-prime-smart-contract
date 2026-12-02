@@ -368,7 +368,8 @@ fn migration_proceeds_when_custodian_is_specified() {
     // Verify the custodian and liquidator were updated:
     let state: ContractStateV1 = get_contract_state_v1(deps.as_mut().storage).unwrap();
     assert_eq!(state.custodian, Some(Addr::unchecked(CUSTODIAN)));
-    assert_eq!(state.liquidator, Some(Addr::unchecked(OWNER)));
+    assert!(state.liquidator.is_none());
+    assert_eq!(state.liquidators, vec![Addr::unchecked(OWNER)]);
     assert_eq!(
         res.attributes,
         vec![
@@ -403,6 +404,7 @@ fn migration_rewrites_legacy_owner_only_liquidation_access() {
             .as_object_mut()
             .expect("contract state serializes to a JSON object");
         obj.remove("lqr");
+        obj.remove("lqrs");
         obj.insert("la".to_string(), json!("owner_only"));
     }
     deps.as_mut().storage.set(
@@ -429,7 +431,8 @@ fn migration_rewrites_legacy_owner_only_liquidation_access() {
 
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
     assert_eq!(after.liquidation_access, LiquidationAccess::LiquidatorOnly);
-    assert_eq!(after.liquidator, Some(Addr::unchecked(OWNER)));
+    assert!(after.liquidator.is_none());
+    assert_eq!(after.liquidators, vec![Addr::unchecked(OWNER)]);
 
     let stored = serde_json::to_value(&after).unwrap();
     assert_eq!(stored["la"], json!("liquidator_only"));
@@ -440,10 +443,13 @@ fn migration_missing_liquidator_backfills_current_owner_and_preserves_config() {
     let (mut deps, _env) = setup_instantiated_contract();
     let before = get_contract_state_v1(deps.as_ref().storage).unwrap();
     let mut state_json = serde_json::to_value(&before).unwrap();
-    state_json
-        .as_object_mut()
-        .expect("contract state serializes to a JSON object")
-        .remove("lqr");
+    {
+        let obj = state_json
+            .as_object_mut()
+            .expect("contract state serializes to a JSON object");
+        obj.remove("lqr");
+        obj.remove("lqrs");
+    }
     deps.as_mut().storage.set(
         contract_state_key().as_bytes(),
         &serde_json::to_vec(&state_json).unwrap(),
@@ -472,7 +478,8 @@ fn migration_missing_liquidator_backfills_current_owner_and_preserves_config() {
         .any(|a| a.key == ATTRIBUTE_LIQUIDATOR && a.value == OWNER));
 
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(after.liquidator, Some(Addr::unchecked(OWNER)));
+    assert!(after.liquidator.is_none());
+    assert_eq!(after.liquidators, vec![Addr::unchecked(OWNER)]);
     assert_eq!(after.custodian, before.custodian);
     assert_eq!(after.contract_name, before.contract_name);
     assert_eq!(after.margin_rate, before.margin_rate);
@@ -494,8 +501,19 @@ fn migration_missing_liquidator_backfills_current_owner_and_preserves_config() {
 fn migration_preserves_existing_liquidator() {
     let (mut deps, _env) = setup_instantiated_contract();
     let before = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(before.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
     assert_ne!(LIQUIDATOR, OWNER);
+    let mut state_json = serde_json::to_value(&before).unwrap();
+    {
+        let obj = state_json
+            .as_object_mut()
+            .expect("contract state serializes to a JSON object");
+        obj.remove("lqrs");
+        obj.insert("lqr".to_string(), json!(LIQUIDATOR));
+    }
+    deps.as_mut().storage.set(
+        contract_state_key().as_bytes(),
+        &serde_json::to_vec(&state_json).unwrap(),
+    );
 
     set_contract_version(
         deps.as_mut().storage,
@@ -504,7 +522,7 @@ fn migration_preserves_existing_liquidator() {
     )
     .unwrap();
 
-    migrate(
+    let res = migrate(
         deps.as_mut(),
         mock_env(),
         MigrateMsg {
@@ -514,8 +532,13 @@ fn migration_preserves_existing_liquidator() {
     )
     .unwrap();
 
+    assert!(res
+        .attributes
+        .iter()
+        .any(|a| a.key == ATTRIBUTE_LIQUIDATOR && a.value == LIQUIDATOR));
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(after.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    assert!(after.liquidator.is_none());
+    assert_eq!(after.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
     assert_eq!(after.custodian, Some(Addr::unchecked(CUSTODIAN)));
 }
 
@@ -537,7 +560,8 @@ fn migration_msg_liquidator_sets_address_on_legacy_state() {
     .unwrap();
 
     let state = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(state.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    assert!(state.liquidator.is_none());
+    assert_eq!(state.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
     assert_eq!(state.custodian, Some(Addr::unchecked(CUSTODIAN)));
     assert!(res
         .attributes
@@ -546,11 +570,63 @@ fn migration_msg_liquidator_sets_address_on_legacy_state() {
 }
 
 #[test]
-fn migration_overwrites_existing_liquidator() {
+fn migration_msg_liquidator_wins_over_stored_lqr() {
     let (mut deps, _env) = setup_instantiated_contract();
     let before = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(before.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    let mut state_json = serde_json::to_value(&before).unwrap();
+    {
+        let obj = state_json
+            .as_object_mut()
+            .expect("contract state serializes to a JSON object");
+        obj.remove("lqrs");
+        obj.insert("lqr".to_string(), json!(LIQUIDATOR));
+    }
+    deps.as_mut().storage.set(
+        contract_state_key().as_bytes(),
+        &serde_json::to_vec(&state_json).unwrap(),
+    );
+    set_contract_version(
+        deps.as_mut().storage,
+        CONTRACT_NAME,
+        PREVIOUS_CONTRACT_VERSION,
+    )
+    .unwrap();
 
+    let res = migrate(
+        deps.as_mut(),
+        mock_env(),
+        MigrateMsg {
+            custodian: None,
+            liquidator: Some(NEW_CUSTODIAN.to_owned()),
+        },
+    )
+    .unwrap();
+
+    assert!(res
+        .attributes
+        .iter()
+        .any(|a| a.key == ATTRIBUTE_LIQUIDATOR && a.value == NEW_CUSTODIAN));
+    let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert!(after.liquidator.is_none());
+    assert_eq!(after.liquidators, vec![Addr::unchecked(NEW_CUSTODIAN)]);
+}
+
+#[test]
+fn migration_second_migrate_does_not_replace_non_empty_liquidators() {
+    let (mut deps, _env) = setup_instantiated_contract();
+    let before = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    let mut state_json = serde_json::to_value(&before).unwrap();
+    {
+        let obj = state_json
+            .as_object_mut()
+            .expect("contract state serializes to a JSON object");
+        obj.remove("lqr");
+        obj.remove("lqrs");
+    }
+    deps.as_mut().storage.set(
+        contract_state_key().as_bytes(),
+        &serde_json::to_vec(&state_json).unwrap(),
+    );
     set_contract_version(
         deps.as_mut().storage,
         CONTRACT_NAME,
@@ -563,13 +639,34 @@ fn migration_overwrites_existing_liquidator() {
         mock_env(),
         MigrateMsg {
             custodian: None,
+            liquidator: Some(LIQUIDATOR.to_owned()),
+        },
+    )
+    .expect("first migrate seeds the list");
+
+    set_contract_version(
+        deps.as_mut().storage,
+        CONTRACT_NAME,
+        PREVIOUS_CONTRACT_VERSION,
+    )
+    .unwrap();
+    let second = migrate(
+        deps.as_mut(),
+        mock_env(),
+        MigrateMsg {
+            custodian: None,
             liquidator: Some(NEW_CUSTODIAN.to_owned()),
         },
     )
     .unwrap();
 
+    assert!(second
+        .attributes
+        .iter()
+        .all(|a| a.key != ATTRIBUTE_LIQUIDATOR));
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(after.liquidator, Some(Addr::unchecked(NEW_CUSTODIAN)));
+    assert!(after.liquidator.is_none());
+    assert_eq!(after.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
     assert_eq!(after.custodian, Some(Addr::unchecked(CUSTODIAN)));
 }
 
@@ -598,6 +695,7 @@ fn migration_fails_whitespace_only_liquidator() {
     assert!(matches!(err, ContractError::Std(_)));
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
     assert_eq!(after.liquidator, before.liquidator);
+    assert_eq!(after.liquidators, before.liquidators);
     let v = get_contract_version(deps.as_ref().storage).unwrap();
     assert_eq!(v.version, PREVIOUS_CONTRACT_VERSION);
 }
@@ -627,6 +725,7 @@ fn migration_fails_invalid_liquidator_address() {
     assert!(matches!(err, ContractError::Std(_)));
     let after = get_contract_state_v1(deps.as_ref().storage).unwrap();
     assert_eq!(after.liquidator, before.liquidator);
+    assert_eq!(after.liquidators, before.liquidators);
     let v = get_contract_version(deps.as_ref().storage).unwrap();
     assert_eq!(v.version, PREVIOUS_CONTRACT_VERSION);
 }

@@ -128,6 +128,7 @@ pub fn execute(
             bad_debt_loss_allocation,
             custodian,
             liquidator,
+            liquidators,
             max_liquidation_staleness_seconds,
             liquidation_access,
         } => update_contract_config(
@@ -146,6 +147,7 @@ pub fn execute(
                 bad_debt_loss_allocation,
                 custodian,
                 liquidator,
+                liquidators,
                 max_liquidation_staleness_seconds,
                 liquidation_access,
             },
@@ -192,22 +194,20 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, QueryError> 
 
 #[cfg_attr(not(feature = "library"), entry_point)]
 pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, ContractError> {
+    let mut contract_state: ContractStateV1 = get_contract_state_v1(deps.storage)?;
+
     // Check the contract's existing custodian account and enforce one being set if not already done:
-    let (custodian_account, liquidator_from_msg): (Option<Addr>, Option<Addr>) = {
-        let contract_state: ContractStateV1 = get_contract_state_v1(deps.storage)?;
-        let custodian_account = match (&contract_state.custodian, &msg.custodian) {
-            // no existing custodian set on the contract and no update provided; return an error
-            (None, None) => return Err(illegal_argument(ASSERT_CUSTODIAN_ERR)),
-            // contract custodian will be updated to use the given account address:
-            (_, Some(addr)) => Some(deps.api.addr_validate(addr.trim())?),
-            // contract has an existing custodian, but no update is given; do nothing
-            (Some(_), None) => None,
-        };
-        let liquidator_from_msg = match &msg.liquidator {
-            Some(addr) => Some(deps.api.addr_validate(addr.trim())?),
-            None => None,
-        };
-        (custodian_account, liquidator_from_msg)
+    let custodian_account = match (&contract_state.custodian, &msg.custodian) {
+        // no existing custodian set on the contract and no update provided; return an error
+        (None, None) => return Err(illegal_argument(ASSERT_CUSTODIAN_ERR)),
+        // contract custodian will be updated to use the given account address:
+        (_, Some(addr)) => Some(deps.api.addr_validate(addr.trim())?),
+        // contract has an existing custodian, but no update is given; do nothing
+        (Some(_), None) => None,
+    };
+    let liquidator_from_msg: Option<Addr> = match &msg.liquidator {
+        Some(addr) => Some(deps.api.addr_validate(addr.trim())?),
+        None => None,
     };
 
     let mut response: Response = migrate_contract::<ContractStateV1>(
@@ -222,24 +222,28 @@ pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, Co
 
     if let Some(custodian_account) = custodian_account {
         // Get the updated state:
-        let mut contract_state: ContractStateV1 = get_contract_state_v1(deps.storage)?;
         contract_state.custodian = Some(custodian_account.to_owned());
         set_contract_state_v1(deps.storage, &contract_state)?;
         response = response.add_attribute(ATTRIBUTE_CUSTODIAN, custodian_account.to_string());
     }
 
-    let mut contract_state = get_contract_state_v1(deps.storage)?;
-    if let Some(liquidator) = liquidator_from_msg {
-        contract_state.liquidator = Some(liquidator.clone());
+    if contract_state.liquidators.is_empty() {
+        let seeded = if let Some(liquidator) = liquidator_from_msg {
+            liquidator
+        } else if let Some(stored) = contract_state.liquidator.clone() {
+            stored
+        } else {
+            get_ownership(deps.storage)?
+                .owner
+                .ok_or_else(|| illegal_state("contract owner not set after migration"))?
+        };
+        contract_state.liquidators = vec![seeded.clone()];
+        contract_state.liquidator = None;
         set_contract_state_v1(deps.storage, &contract_state)?;
-        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, liquidator);
-    } else if contract_state.liquidator.is_none() {
-        let owner = get_ownership(deps.storage)?
-            .owner
-            .ok_or_else(|| illegal_state("contract owner not set after migration"))?;
-        contract_state.liquidator = Some(owner.clone());
+        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, seeded);
+    } else {
+        contract_state.liquidator = None;
         set_contract_state_v1(deps.storage, &contract_state)?;
-        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, owner);
     }
 
     Ok(response)

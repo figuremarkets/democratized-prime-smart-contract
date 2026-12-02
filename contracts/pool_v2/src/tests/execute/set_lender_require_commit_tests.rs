@@ -60,6 +60,7 @@ fn set_lender_require_commit_custodian_succeeds_and_persists() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");
@@ -129,6 +130,7 @@ fn set_lender_require_commit_for_custodian_fails() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .unwrap();
@@ -169,6 +171,7 @@ fn set_lender_require_commit_owner_fails() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");
@@ -209,6 +212,7 @@ fn set_lender_require_commit_fails_with_funds() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");
@@ -249,6 +253,7 @@ fn set_lender_require_commit_none_removes_override() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");

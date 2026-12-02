@@ -69,7 +69,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: LIQUIDATOR.to_owned(),
+        liquidator: Some(LIQUIDATOR.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }
@@ -585,6 +586,7 @@ fn transfer_fails_when_require_commit_on_exit() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");

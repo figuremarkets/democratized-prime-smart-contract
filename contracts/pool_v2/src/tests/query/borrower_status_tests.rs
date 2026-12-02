@@ -46,6 +46,7 @@ fn get_borrower_status_after_set_require_commit_true() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");
@@ -92,6 +93,7 @@ fn get_borrower_status_false_after_disable_and_clear() {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");

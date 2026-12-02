@@ -1,7 +1,8 @@
 use crate::constants::{
-    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_RATE_PARAMS_JSON, CONTRACT_NAME, CONTRACT_VERSION,
-    MAX_LENDER_BORROWER_REQUIRED_ATTRS, REPO_TOKEN_INSTANTIATE_REPLY_ID,
+    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_LIQUIDATOR, ATTRIBUTE_RATE_PARAMS_JSON, CONTRACT_NAME,
+    CONTRACT_VERSION, MAX_LENDER_BORROWER_REQUIRED_ATTRS, REPO_TOKEN_INSTANTIATE_REPLY_ID,
 };
+use crate::model::contract_state::validate_liquidator_list;
 use crate::model::error::{illegal_argument, ContractError};
 use crate::model::{
     ensure_permissionless_config, ContractStateV1, OperationalState, ReserveStateV1,
@@ -175,7 +176,14 @@ pub fn instantiate_contract(
     validate_required_attr_patterns(&msg.borrower_required_attrs)?;
 
     let custodian: Addr = deps.api.addr_validate(msg.custodian.trim())?;
-    let liquidator: Addr = deps.api.addr_validate(msg.liquidator.trim())?;
+    let liquidators = match (&msg.liquidator, &msg.liquidators) {
+        (Some(_), Some(_)) => {
+            return Err(illegal_argument("set liquidator or liquidators, not both"));
+        }
+        (None, None) => return Err(illegal_argument("set liquidator or liquidators")),
+        (Some(one), None) => validate_liquidator_list(deps.api, &[one.clone()])?,
+        (None, Some(list)) => validate_liquidator_list(deps.api, list)?,
+    };
 
     let pool: Addr = env.contract.address.clone();
 
@@ -199,7 +207,8 @@ pub fn instantiate_contract(
         commit_market_id: msg.commit_market_id,
         bad_debt_loss_allocation: msg.bad_debt_loss_allocation,
         custodian: Some(custodian.to_owned()),
-        liquidator: Some(liquidator),
+        liquidator: None,
+        liquidators,
         max_liquidation_staleness_seconds: msg.max_liquidation_staleness_seconds,
         liquidation_access: msg.liquidation_access,
     };
@@ -225,6 +234,9 @@ pub fn instantiate_contract(
             ATTRIBUTE_RATE_PARAMS_JSON,
             serde_json::to_string(&contract_state.rate_params).unwrap_or_default(),
         );
+    for liquidator in &contract_state.liquidators {
+        response = response.add_attribute(ATTRIBUTE_LIQUIDATOR, liquidator.as_str());
+    }
 
     if let Some((repo_token_code_id, repo_token_name, repo_token_symbol, repo_token_decimals)) =
         new_repo_token_instantiate

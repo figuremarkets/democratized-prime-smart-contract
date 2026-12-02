@@ -80,7 +80,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: OWNER.to_owned(),
+        liquidator: Some(OWNER.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }
@@ -299,6 +300,7 @@ fn set_liquidation_access(deps: &mut Deps, env: &Env, access: LiquidationAccess)
             },
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set liquidation_access");

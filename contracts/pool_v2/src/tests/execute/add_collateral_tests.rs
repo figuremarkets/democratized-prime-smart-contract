@@ -74,7 +74,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: LIQUIDATOR.to_owned(),
+        liquidator: Some(LIQUIDATOR.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }

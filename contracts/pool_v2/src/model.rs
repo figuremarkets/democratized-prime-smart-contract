@@ -14,7 +14,7 @@ pub use contract_state::{
     default_max_liquidation_staleness_seconds, ensure_permissionless_config, BadDebtLossAllocation,
     ContractStateV1, LiquidationAccess, OperationalState,
     DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS, MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS,
-    MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS,
+    MAX_LIQUIDATORS, MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS,
 };
 pub use denom::Denom;
 pub use directed_sale::{

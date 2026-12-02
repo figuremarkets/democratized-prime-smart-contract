@@ -4,7 +4,7 @@
 use crate::model::{CollateralAssetV1, OperationalState, RateParamsV1};
 use crate::msg::execute::{Cw20ReceivePayload, EliminateDeficitFunding};
 use crate::msg::ExecuteMsg;
-use crate::tests::query::common::CUSTODIAN;
+use crate::tests::query::common::{CUSTODIAN, LIQUIDATOR, SOME_USER};
 use cosmwasm_std::{to_json_binary, Binary, Decimal256, Int128, Timestamp, Uint128};
 use cw20::Cw20ReceiveMsg;
 use cw_ownable::Action;
@@ -310,6 +310,7 @@ fn update_contract_config_json_deserializes() {
             bad_debt_loss_allocation: None,
             custodian: Some(CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     );
 }
@@ -333,6 +334,7 @@ fn update_contract_config_json_deserializes_bad_debt_allocation() {
             bad_debt_loss_allocation: Some(BadDebtLossAllocation::ImmediateLiquidityIndexHaircut),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     );
 }
@@ -356,6 +358,7 @@ fn update_contract_config_json_deserializes_liquidation_access() {
             bad_debt_loss_allocation: None,
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     );
 }
@@ -378,6 +381,7 @@ fn update_contract_config_json_deserializes_commit_market_id() {
             bad_debt_loss_allocation: None,
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     );
 }
@@ -400,6 +404,7 @@ fn update_contract_config_json_deserializes_custodian() {
             bad_debt_loss_allocation: None,
             custodian: Some(CUSTODIAN.to_owned()),
             liquidator: None,
+            liquidators: None,
         },
     );
 }
@@ -422,6 +427,31 @@ fn update_contract_config_json_deserializes_liquidator() {
             bad_debt_loss_allocation: None,
             custodian: None,
             liquidator: Some(CUSTODIAN.to_owned()),
+            liquidators: None,
+        },
+    );
+}
+
+#[test]
+fn update_contract_config_json_deserializes_liquidators() {
+    assert_json_deserializes(
+        format!(r#"{{"update_contract_config":{{"liquidators":["{LIQUIDATOR}","{SOME_USER}"]}}}}"#)
+            .as_str(),
+        ExecuteMsg::UpdateContractConfig {
+            margin_rate: None,
+            liquidation_rate: None,
+            liquidation_bonus_rate: None,
+            price_oracle_address: None,
+            min_lend: None,
+            min_borrow: None,
+            max_borrower_collateral_types: None,
+            max_liquidation_staleness_seconds: None,
+            liquidation_access: None,
+            commit_market_id: None,
+            bad_debt_loss_allocation: None,
+            custodian: None,
+            liquidator: None,
+            liquidators: Some(vec![LIQUIDATOR.to_owned(), SOME_USER.to_owned()]),
         },
     );
 }
@@ -445,6 +475,7 @@ fn update_contract_config_json_deserializes_liquidator_only() {
             bad_debt_loss_allocation: None,
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     );
 }

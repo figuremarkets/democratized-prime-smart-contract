@@ -47,6 +47,7 @@ fn set_commit_market_id(deps: &mut TestDeps, env: &Env) {
             bad_debt_loss_allocation: Default::default(),
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("set commit_market_id");
