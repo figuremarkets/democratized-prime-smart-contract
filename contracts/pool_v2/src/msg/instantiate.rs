@@ -64,8 +64,14 @@ pub struct InstantiateMsg {
     pub bad_debt_loss_allocation: BadDebtLossAllocation,
     /// The account serving as the custodian of contract operations.
     pub custodian: String,
-    /// The account authorized to liquidate when liquidation access is restricted.
-    pub liquidator: String,
+    /// One address authorized to liquidate when access is restricted.
+    /// Exactly one of `liquidator` or `liquidators` must be set.
+    #[serde(default)]
+    pub liquidator: Option<String>,
+    /// Addresses authorized to liquidate when access is restricted, stored in this order.
+    /// Exactly one of `liquidator` or `liquidators` must be set. At most [`crate::model::MAX_LIQUIDATORS`].
+    #[serde(default)]
+    pub liquidators: Option<Vec<String>>,
     /// Seconds past oracle expiration after which a stored price is unpriceable for
     /// liquidation. Omitted JSON uses 1 hour (capped at 24 hours under liquidator-only;
     /// permissionless cannot exceed 1 hour). `0` disables last-known prices.

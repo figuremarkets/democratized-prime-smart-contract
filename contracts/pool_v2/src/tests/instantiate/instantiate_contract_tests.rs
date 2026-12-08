@@ -2,8 +2,8 @@
 //! existing marker path (no create message), and state/cw2 version storage.
 
 use crate::constants::{
-    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_RATE_PARAMS_JSON, CONTRACT_NAME, CONTRACT_VERSION,
-    MAX_LENDER_BORROWER_REQUIRED_ATTRS,
+    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_LIQUIDATOR, ATTRIBUTE_RATE_PARAMS_JSON, CONTRACT_NAME,
+    CONTRACT_VERSION, MAX_LENDER_BORROWER_REQUIRED_ATTRS,
 };
 use crate::instantiate::{instantiate_contract, reply};
 use crate::model::error::ContractError;
@@ -63,7 +63,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: LIQUIDATOR.to_owned(),
+        liquidator: Some(LIQUIDATOR.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }
@@ -118,10 +119,12 @@ fn instantiate_success_stores_state_emits_repo_token_submsg_and_reply_binds_addr
     let res = instantiate_contract(deps.as_mut(), env.clone(), info.clone(), msg.clone())
         .expect("instantiate should succeed");
 
-    assert_eq!(res.attributes.len(), 2);
+    assert_eq!(res.attributes.len(), 3);
     assert_eq!(res.attributes[0].key, ATTRIBUTE_ACTION_NAME);
     assert_eq!(res.attributes[0].value, "instantiate");
     assert_eq!(res.attributes[1].key, ATTRIBUTE_RATE_PARAMS_JSON);
+    assert_eq!(res.attributes[2].key, ATTRIBUTE_LIQUIDATOR);
+    assert_eq!(res.attributes[2].value, LIQUIDATOR);
     let emitted: RateParamsV1 =
         serde_json::from_str(&res.attributes[1].value).expect("rate_params_json");
     assert_eq!(emitted, msg.rate_params);
@@ -406,7 +409,8 @@ fn instantiate_stores_liquidator_in_state() {
     .expect("instantiate should succeed");
 
     let state = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(state.liquidator, Some(Addr::unchecked(LIQUIDATOR)));
+    assert!(state.liquidator.is_none());
+    assert_eq!(state.liquidators, vec![Addr::unchecked(LIQUIDATOR)]);
 }
 
 #[test]
@@ -450,7 +454,7 @@ fn instantiate_stores_explicit_liquidator_in_state() {
     let mut deps = mock_provenance_dependencies();
     deps.api = deps.api.with_prefix("tp");
     let mut msg = default_instantiate_msg();
-    msg.liquidator = SOME_USER.to_owned();
+    msg.liquidator = Some(SOME_USER.to_owned());
 
     instantiate_contract(
         deps.as_mut(),
@@ -461,7 +465,8 @@ fn instantiate_stores_explicit_liquidator_in_state() {
     .expect("instantiate should succeed");
 
     let state = get_contract_state_v1(deps.as_ref().storage).unwrap();
-    assert_eq!(state.liquidator, Some(Addr::unchecked(SOME_USER)));
+    assert!(state.liquidator.is_none());
+    assert_eq!(state.liquidators, vec![Addr::unchecked(SOME_USER)]);
     let ownership = get_ownership(deps.as_ref().storage).unwrap();
     assert_eq!(ownership.owner, Some(Addr::unchecked(OWNER)));
 }
@@ -471,7 +476,7 @@ fn instantiate_fails_empty_liquidator() {
     let mut deps = mock_provenance_dependencies();
     deps.api = deps.api.with_prefix("tp");
     let mut msg = default_instantiate_msg();
-    msg.liquidator = "   ".to_string();
+    msg.liquidator = Some("   ".to_string());
 
     let err = instantiate_contract(
         deps.as_mut(),
@@ -481,7 +486,12 @@ fn instantiate_fails_empty_liquidator() {
     )
     .unwrap_err();
 
-    assert!(matches!(err, ContractError::Std(_)));
+    assert!(matches!(
+        err,
+        ContractError::IllegalArgumentError { message }
+            if message == "liquidator address cannot be empty"
+    ));
+    assert!(get_contract_state_v1(deps.as_ref().storage).is_err());
 }
 
 #[test]
@@ -489,7 +499,7 @@ fn instantiate_fails_invalid_liquidator() {
     let mut deps = mock_provenance_dependencies();
     deps.api = deps.api.with_prefix("tp");
     let mut msg = default_instantiate_msg();
-    msg.liquidator = "not_a_valid_address".to_string();
+    msg.liquidator = Some("not_a_valid_address".to_string());
 
     let err = instantiate_contract(
         deps.as_mut(),
@@ -499,7 +509,86 @@ fn instantiate_fails_invalid_liquidator() {
     )
     .unwrap_err();
 
-    assert!(matches!(err, ContractError::Std(_)));
+    assert!(matches!(err, ContractError::IllegalArgumentError { .. }));
+    assert!(get_contract_state_v1(deps.as_ref().storage).is_err());
+}
+
+#[test]
+fn instantiate_with_only_liquidators_stores_list_and_emits_one_attribute_each() {
+    let mut deps = mock_provenance_dependencies();
+    deps.api = deps.api.with_prefix("tp");
+    let mut msg = default_instantiate_msg();
+    msg.liquidator = None;
+    msg.liquidators = Some(vec![SOME_USER.to_owned(), LIQUIDATOR.to_owned()]);
+
+    let res = instantiate_contract(
+        deps.as_mut(),
+        mock_env(),
+        message_info(&Addr::unchecked(OWNER), &[]),
+        msg,
+    )
+    .expect("instantiate with liquidators should succeed");
+
+    let state = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    assert!(state.liquidator.is_none());
+    assert_eq!(
+        state.liquidators,
+        vec![Addr::unchecked(SOME_USER), Addr::unchecked(LIQUIDATOR)]
+    );
+    let emitted: Vec<&str> = res
+        .attributes
+        .iter()
+        .filter(|attr| attr.key == ATTRIBUTE_LIQUIDATOR)
+        .map(|attr| attr.value.as_str())
+        .collect();
+    assert_eq!(emitted, vec![SOME_USER, LIQUIDATOR]);
+}
+
+#[test]
+fn instantiate_fails_when_liquidator_and_liquidators_both_set() {
+    let mut deps = mock_provenance_dependencies();
+    deps.api = deps.api.with_prefix("tp");
+    let mut msg = default_instantiate_msg();
+    msg.liquidators = Some(vec![SOME_USER.to_owned()]);
+
+    let err = instantiate_contract(
+        deps.as_mut(),
+        mock_env(),
+        message_info(&Addr::unchecked(OWNER), &[]),
+        msg,
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        err,
+        ContractError::IllegalArgumentError { message }
+            if message == "set liquidator or liquidators, not both"
+    ));
+    assert!(get_contract_state_v1(deps.as_ref().storage).is_err());
+}
+
+#[test]
+fn instantiate_fails_when_liquidator_and_liquidators_both_omitted() {
+    let mut deps = mock_provenance_dependencies();
+    deps.api = deps.api.with_prefix("tp");
+    let mut msg = default_instantiate_msg();
+    msg.liquidator = None;
+    msg.liquidators = None;
+
+    let err = instantiate_contract(
+        deps.as_mut(),
+        mock_env(),
+        message_info(&Addr::unchecked(OWNER), &[]),
+        msg,
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        err,
+        ContractError::IllegalArgumentError { message }
+            if message == "set liquidator or liquidators"
+    ));
+    assert!(get_contract_state_v1(deps.as_ref().storage).is_err());
 }
 
 #[test]

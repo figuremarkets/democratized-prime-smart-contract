@@ -8,10 +8,9 @@ pub struct MigrateMsg {
     /// custodian accouint set, this value __MUST__ be provided, otherwise
     /// and error will be raised and the migration will fail.
     pub custodian: Option<String>,
-    /// If provided, the account to set as the contract liquidator.
-    ///
-    /// When omitted, existing liquidator is kept. If stored state has no liquidator
-    /// (legacy instances), migrate backfills the current owner.
+    /// When the stored liquidator list is empty, seeds that list with this address,
+    /// else the stored legacy `lqr`, else the owner, then stores `lqr` as null.
+    /// A non-empty stored list is left unchanged.
     #[serde(default)]
     pub liquidator: Option<String>,
 }

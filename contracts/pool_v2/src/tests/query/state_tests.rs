@@ -122,8 +122,9 @@ fn get_state_includes_liquidator() {
     let (deps, env) = setup_instantiated();
     let bin = query(deps.as_ref(), env, QueryMsg::GetState {}).expect("query should succeed");
     let state: StateResponseV1 = from_json(bin).unwrap();
+    assert!(state.contract.liquidator.is_none());
     assert_eq!(
-        state.contract.liquidator,
-        Some(cosmwasm_std::Addr::unchecked(LIQUIDATOR))
+        state.contract.liquidators,
+        vec![cosmwasm_std::Addr::unchecked(LIQUIDATOR)]
     );
 }

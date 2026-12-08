@@ -1,4 +1,6 @@
-use cosmwasm_std::{ensure, Addr, Decimal256, Uint128};
+use std::collections::HashSet;
+
+use cosmwasm_std::{ensure, Addr, Api, Decimal256, Uint128};
 use schemars::JsonSchema;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -27,6 +29,46 @@ pub const MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS: u64 = 24 * 60 * 60;
 /// default: at 50% annual vol, ~1h drift stays inside a 2% bonus; 24h does not.
 pub const MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS: u64 =
     DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS;
+
+/// Maximum number of addresses in [`ContractStateV1::liquidators`].
+pub const MAX_LIQUIDATORS: usize = 10;
+
+/// Validate and canonicalize a liquidator list: trim each entry, reject an empty list,
+/// more than [`MAX_LIQUIDATORS`] addresses, blanks, invalid addresses, and duplicates.
+/// The returned vec keeps the submitted order.
+pub fn validate_liquidator_list(
+    api: &dyn Api,
+    addresses: &[String],
+) -> Result<Vec<Addr>, ContractError> {
+    ensure!(
+        !addresses.is_empty(),
+        illegal_argument("liquidators cannot be empty")
+    );
+    ensure!(
+        addresses.len() <= MAX_LIQUIDATORS,
+        illegal_argument(format!(
+            "no more than {MAX_LIQUIDATORS} liquidators allowed"
+        ))
+    );
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(addresses.len());
+    for raw in addresses {
+        let trimmed = raw.trim();
+        ensure!(
+            !trimmed.is_empty(),
+            illegal_argument("liquidator address cannot be empty")
+        );
+        let addr = api
+            .addr_validate(trimmed)
+            .map_err(|err| illegal_argument(err.to_string()))?;
+        ensure!(
+            seen.insert(addr.clone()),
+            illegal_argument("duplicate liquidator")
+        );
+        out.push(addr);
+    }
+    Ok(out)
+}
 
 const _: () =
     assert!(DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS <= MAX_ALLOWED_LIQUIDATION_STALENESS_SECONDS);
@@ -96,7 +138,7 @@ pub enum BadDebtLossAllocation {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LiquidationAccess {
-    /// Only the configured liquidator may liquidate.
+    /// Only an address in the liquidator list may liquidate.
     #[default]
     LiquidatorOnly,
     /// Any address may liquidate a fully-quoted liquidatable borrower.
@@ -229,10 +271,17 @@ pub struct ContractStateV1 {
     /// - update the types of collateral supported by the contract
     pub custodian: Option<Addr>,
 
-    /// The account authorized to liquidate when liquidation access is restricted.
-    /// `None` is only valid while decoding legacy state before migration backfills the owner.
+    /// Legacy single liquidator. Instantiate, migrate, and a config update that writes the
+    /// liquidator list store this as null. Kept so older rows that only have `lqr` still load.
+    /// Authorization reads [`Self::liquidators`].
     #[serde(rename = "lqr", default)]
     pub liquidator: Option<Addr>,
+
+    /// Addresses that may liquidate when access is liquidator-only, in the order last submitted.
+    /// A missing key deserializes as an empty list so older `cs1` rows still load.
+    /// An empty list fails the liquidator check.
+    #[serde(rename = "lqrs", default)]
+    pub liquidators: Vec<Addr>,
 
     /// Seconds past oracle expiration after which a stored price is unpriceable for
     /// liquidation (valued at $0, not seizable). Fresh prices and last-known prices still

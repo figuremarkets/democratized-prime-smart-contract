@@ -115,7 +115,8 @@ fn default_instantiate_msg() -> InstantiateMsg {
         commit_market_id: None,
         bad_debt_loss_allocation: Default::default(),
         custodian: CUSTODIAN.to_owned(),
-        liquidator: LIQUIDATOR.to_owned(),
+        liquidator: Some(LIQUIDATOR.to_owned()),
+        liquidators: None,
         liquidation_access: Default::default(),
     }
 }
@@ -459,6 +460,72 @@ fn liquidate_restricted_configured_liquidator_succeeds_owner_and_unrelated_fail(
     ));
 }
 
+fn set_liquidator_list(
+    deps: &mut OwnedDeps<MemoryStorage, MockApi, provwasm_mocks::MockProvenanceQuerier>,
+    env: Env,
+    liquidators: Vec<String>,
+) {
+    execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(CUSTODIAN), &[]),
+        ExecuteMsg::UpdateContractConfig {
+            margin_rate: None,
+            liquidation_rate: None,
+            liquidation_bonus_rate: None,
+            price_oracle_address: None,
+            min_lend: None,
+            min_borrow: None,
+            max_borrower_collateral_types: None,
+            max_liquidation_staleness_seconds: None,
+            liquidation_access: None,
+            commit_market_id: None,
+            bad_debt_loss_allocation: Default::default(),
+            custodian: None,
+            liquidator: None,
+            liquidators: Some(liquidators),
+        },
+    )
+    .expect("custodian can set liquidators");
+}
+
+#[test]
+fn liquidate_restricted_every_listed_address_succeeds_and_owner_fails() {
+    let list = vec![LIQUIDATOR.to_owned(), OTHER.to_owned()];
+    let min_repay = 374u128;
+    for sender in [LIQUIDATOR, OTHER] {
+        let (mut deps, env, _, _) = setup_liquidatable_borrower();
+        set_liquidator_list(&mut deps, env.clone(), list.clone());
+        execute(
+            deps.as_mut(),
+            env,
+            message_info(&Addr::unchecked(sender), &[coin(min_repay, LENDING_DENOM)]),
+            ExecuteMsg::Liquidate {
+                borrower: BORROWER.to_string(),
+                collateral_to_seize: collateral_to_seize_success(),
+            },
+        )
+        .unwrap_or_else(|err| panic!("listed address {} may liquidate: {:?}", sender, err));
+    }
+
+    let (mut deps, env, _, _) = setup_liquidatable_borrower();
+    set_liquidator_list(&mut deps, env.clone(), list);
+    let owner_err = execute(
+        deps.as_mut(),
+        env,
+        message_info(&Addr::unchecked(OWNER), &[coin(min_repay, LENDING_DENOM)]),
+        ExecuteMsg::Liquidate {
+            borrower: BORROWER.to_string(),
+            collateral_to_seize: collateral_to_seize_success(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        owner_err,
+        ContractError::NotAuthorizedError { message } if message == ASSERT_LIQUIDATOR_ERR
+    ));
+}
+
 fn set_liquidation_access(
     deps: &mut OwnedDeps<MemoryStorage, MockApi, provwasm_mocks::MockProvenanceQuerier>,
     env: Env,
@@ -487,6 +554,7 @@ fn set_liquidation_access(
             },
             custodian: None,
             liquidator: None,
+            liquidators: None,
         },
     )
     .expect("custodian can set liquidation_access");

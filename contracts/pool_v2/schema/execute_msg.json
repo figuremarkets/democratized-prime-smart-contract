@@ -164,7 +164,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update supported collateral assets (contract owner).",
+      "description": "Update supported collateral assets (custodian only).",
       "type": "object",
       "required": [
         "update_supported_collateral"
@@ -263,7 +263,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set operational state (contract owner only). Active / Frozen / Paused.",
+      "description": "Set operational state (contract owner or custodian). Active / Frozen / Paused.",
       "type": "object",
       "required": [
         "set_operational_state"
@@ -285,7 +285,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set required lender attributes (contract owner only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.",
+      "description": "Set required lender attributes (custodian only). Sender must have all of these to Lend or receive Transfer. Empty list = no check.",
       "type": "object",
       "required": [
         "set_lender_required_attrs"
@@ -310,7 +310,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Set required borrower attributes (contract owner only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.",
+      "description": "Set required borrower attributes (custodian only). Sender must have all of these to Borrow, AddCollateral, or RemoveCollateral. Empty list = no check.",
       "type": "object",
       "required": [
         "set_borrower_required_attrs"
@@ -335,7 +335,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update contract config (contract owner only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.",
+      "description": "Update contract config (custodian only). Only provided (non-null) fields are updated. After apply, margin_rate < liquidation_rate and liquidation_bonus_rate * margin_rate < 1.",
       "type": "object",
       "required": [
         "update_contract_config"
@@ -406,11 +406,22 @@
               ]
             },
             "liquidator": {
-              "description": "If provided, changes the account authorized for restricted liquidations.",
+              "description": "If provided, replaces the liquidator list with this one address and stores `lqr` as null. Cannot be set together with `liquidators`.",
               "type": [
                 "string",
                 "null"
               ]
+            },
+            "liquidators": {
+              "description": "If provided, replaces the liquidator list in this order and stores `lqr` as null. Cannot be set together with `liquidator`. Omitted leaves the stored list unchanged.",
+              "default": null,
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
             },
             "margin_rate": {
               "anyOf": [
@@ -473,7 +484,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Update interest rate params (contract owner only). Full replacement; validated same as at instantiate.",
+      "description": "Update interest rate params (custodian only). Full replacement; validated same as at instantiate.",
       "type": "object",
       "required": [
         "update_rate_params"
@@ -852,7 +863,7 @@
       "description": "Who may call [`crate::msg::ExecuteMsg::Liquidate`]. Default remains liquidator-only. [`Self::Permissionless`] requires last-known ≤ [`MAX_PERMISSIONLESS_LIQUIDATION_STALENESS_SECONDS`], [`BadDebtLossAllocation::ImmediateLiquidityIndexHaircut`], and `deficit_underlying == 0` (see [`ensure_permissionless_config`]). Unpriceable collateral that is load-bearing (counting last-known of dropped feeds would make the position not liquidatable, or a dropped feed has no stored quote) still requires the owner. Paused still blocks Liquidate for everyone.",
       "oneOf": [
         {
-          "description": "Only the configured liquidator may liquidate.",
+          "description": "Only an address in the liquidator list may liquidate.",
           "type": "string",
           "enum": [
             "liquidator_only"
