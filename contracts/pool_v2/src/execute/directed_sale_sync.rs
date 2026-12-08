@@ -1,4 +1,10 @@
 //! Fit a stored directed-sale listing to the loan that remains after a debt decrease.
+//!
+//! A directed sale is one outstanding offer of collateral the borrower already holds. The stored
+//! amounts are chosen when the offer is adjusted, not tied to the debt. Repay and a successful
+//! Liquidate reduce the debt behind it, so the listing can drift out of step: offering more
+//! collateral than the borrower still holds, or more than the remaining debt justifies. This
+//! module re-fits the listing after the new debt — and any seized collateral — is saved.
 //! Borrow's clear of a new or expired listing stays in `borrow.rs`.
 
 use crate::model::directed_sale::{
@@ -20,11 +26,21 @@ pub struct ListingAfterDebt {
     pub expires_at: Timestamp,
 }
 
-/// Clamp `listing.basis` to the collateral just saved, then shrink it to the payoff cap.
+/// Re-fit the stored listing to the loan that remains after a debt decrease.
 ///
-/// `new_scaled == 0` deletes the row and does not read prices. A price error, a
-/// listed asset with no fresh non-zero price, or a math overflow keeps the clamped
-/// amounts. The stored nonce and `expires_at` are left as they are.
+/// Called by Repay and Liquidate after the new scaled debt is saved (and, in a liquidation,
+/// the post-seizure collateral). The stored amounts were chosen when the offer was adjusted,
+/// not against the debt, so once the debt shrinks they can exceed the collateral the borrower
+/// still holds — after a liquidation's seize — or the payoff cap for the remaining debt. This
+/// function restores the fit: clamp the amounts to the collateral still held, then, when fresh
+/// prices are available, scale them down so the listing's market USD stays within
+/// `ceil(scaled × borrow_index)` in lending-denom USD times `liquidation_bonus_rate` — the same
+/// USD ceiling Liquidate puts on the value it may seize when it repays the full remaining debt.
+///
+/// `new_scaled == 0` deletes the row and does not read prices. A price error, a listed asset
+/// with no fresh non-zero price, or a math overflow keeps the clamped amounts: the debt change
+/// still commits and only the listing is left unshrunk. The stored nonce and `expires_at` are
+/// left as they are.
 pub fn sync_directed_sale_after_debt_decrease(
     storage: &mut dyn Storage,
     querier: &QuerierWrapper,
