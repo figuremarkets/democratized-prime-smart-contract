@@ -1100,19 +1100,16 @@ fn c5_expired_offer_does_not_block_classic_liquidation() {
     )
     .unwrap();
     assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "false");
-    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.expires_at, exp);
-    // 3601 seconds later the index has accrued, so a 374 repay removes 373 scaled
-    // units and leaves 227. Ceil payoff is 228. At price 0.83 the listing is worth
-    // 377.65, the cap is 228 * 1.02, and floor(455 * 232.56 / 377.65) = 280.
-    // Collateral left is 545, so the clamp does not reduce 455 before that floor.
+    // The listing expired at `exp`, so the liquidation deletes it instead of rescaling
+    // it. The repay still applies: 3601 seconds of accrual put the index just above 1,
+    // so a 374 repay removes 373 scaled units and leaves 227.
     assert_eq!(
         get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
         227
     );
-    assert_eq!(stored.amounts, seize(280));
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -1416,6 +1413,34 @@ fn partial_repay_above_the_cap_floors_the_offer() {
     assert_eq!(
         get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
         1
+    );
+}
+
+#[test]
+fn partial_repay_deletes_an_expired_offer() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let version = get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap();
+    // At `exp` the listing is expired: `now == expires_at` is the boundary `is_live`
+    // treats as dead. Drop every oracle price — the sync must delete the expired row
+    // before it reads balances or queries prices.
+    set_oracle_prices(&mut deps.querier, HashMap::new());
+    let mut later = env.clone();
+    later.block.time = exp;
+    // 3600 seconds of accrual put the index just above 1, so a 100 repay removes 99
+    // scaled units (floor(100 / borrow_index)) and leaves 501.
+    repay(&mut deps, &later, 100).unwrap();
+    assert_eq!(
+        get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
+        501
+    );
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        version
     );
 }
 

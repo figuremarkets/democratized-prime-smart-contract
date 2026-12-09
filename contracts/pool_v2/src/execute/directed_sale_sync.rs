@@ -37,10 +37,10 @@ pub struct ListingAfterDebt {
 /// `ceil(scaled × borrow_index)` in lending-denom USD times `liquidation_bonus_rate` — the same
 /// USD ceiling Liquidate puts on the value it may seize when it repays the full remaining debt.
 ///
-/// `new_scaled == 0` deletes the row and does not read prices. A price error, a listed asset
-/// with no fresh non-zero price, or a math overflow keeps the clamped amounts: the debt change
-/// still commits and only the listing is left unshrunk. The stored nonce and `expires_at` are
-/// left as they are.
+/// `new_scaled == 0` or an expired listing (`block_time >= expires_at`) deletes the row and does
+/// not read prices. A price error, a listed asset with no fresh non-zero price, or a math overflow
+/// keeps the clamped amounts: the debt change still commits and only the listing is left unshrunk.
+/// The stored nonce and `expires_at` are left as they are.
 pub fn sync_directed_sale_after_debt_decrease(
     storage: &mut dyn Storage,
     querier: &QuerierWrapper,
@@ -49,7 +49,7 @@ pub fn sync_directed_sale_after_debt_decrease(
     borrower: &str,
     listing: ListingAfterDebt,
 ) -> Result<(), ContractError> {
-    if listing.new_scaled == 0 {
+    if listing.new_scaled == 0 || block_time.nanos() >= listing.expires_at.nanos() {
         return clear_directed_sale_offer(storage, borrower);
     }
     let balances = get_borrower_collateral(storage, borrower)?;

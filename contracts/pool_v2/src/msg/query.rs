@@ -21,8 +21,10 @@ pub enum QueryMsg {
     /// omitted from the borrow-side USD total (`unpriceable_collateral`), held denoms omitted
     /// from liquidation LTV (`liquidation_unpriceable_collateral`: not seizable in a partial
     /// liquidation; swept on a write-off), `directed_sale_offer` (present when set, including
-    /// after expiry; absent when never set, cancelled, or fully filled), and `directed_sale_version`
-    /// (mutate nonce; `0` if never adjusted; survives fill and cancel).
+    /// after expiry; absent when never set, cancelled, fully filled, deleted by a closed loan
+    /// (full repay or write-off), deleted by `Borrow` from zero debt, deleted on expiry
+    /// (`Borrow`/`Repay`/`Liquidate`), or shrunk to empty after a debt decrease), and
+    /// `directed_sale_version` (mutate nonce; `0` if never adjusted; survives fill and cancel).
     #[returns(BorrowerPositionResponseV1)]
     GetBorrowerPosition { address: String },
     /// Collateral required for a given loan amount (for UI). Per-asset `required` entries

@@ -56,10 +56,10 @@
 //! (non-empty, every amount ≤ the offer) skips only the pre-state liquidatable gate and the
 //! load-bearing half of the owner gate. The write-off sweep, bonus cap, and post-state health
 //! check still apply. An empty seize never matches an offer. The match uses the offer
-//! from the start of the call. After debt and collateral are saved, scaled debt of 0
-//! clears the row. Otherwise a directed fill starts from the offer minus the seize, and
-//! every other successful call starts from the original offer; both are clamped to the
-//! collateral just saved and shrunk to the fresh-price payoff cap. An oversized seize
+//! from the start of the call. After debt and collateral are saved, scaled debt of 0 or an
+//! expired listing clears the row. Otherwise a directed fill starts from the offer minus the
+//! seize, and every other successful call starts from the original offer; both are clamped to
+//! the collateral just saved and shrunk to the fresh-price payoff cap. An oversized seize
 //! fails the value band and reverts, so the stored offer is unchanged.
 //!
 //! **Flow (see numbered sections in `liquidate`):** auth → debt/collateral checks → prices →

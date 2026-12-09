@@ -59,9 +59,10 @@ pub fn repay(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, Con
         .ok_or_else(|| illegal_state("underflow: total_scaled_borrow - scaled_repay"))?;
     set_reserve_state_v1(deps.storage, &reserve)?;
 
-    // A closed loan deletes the listing. A smaller loan clamps it to collateral still
-    // held, then shrinks it when fresh prices put the listing above the payoff cap.
-    // A price or math failure keeps the clamped amounts. The repay response is unchanged.
+    // A closed loan or an expired listing deletes the row. A smaller live loan clamps the
+    // listing to collateral still held, then shrinks it when fresh prices put it above the
+    // payoff cap. A price or math failure keeps the clamped amounts. The repay response is
+    // unchanged.
     if new_scaled == 0 {
         clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
     } else if let Some(offer) = get_directed_sale_offer(deps.storage, info.sender.as_str())? {
