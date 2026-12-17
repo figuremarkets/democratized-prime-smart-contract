@@ -17,7 +17,7 @@ use crate::model::{
 use crate::msg::{ExecuteMsg, InstantiateMsg, QueryMsg, RepoTokenConfig};
 use crate::storage::{
     get_borrower_collateral, get_directed_sale_offer, get_directed_sale_version,
-    get_reserve_state_v1, get_scaled_borrow, set_directed_sale_offer,
+    get_reserve_state_v1, get_scaled_borrow, set_directed_sale_offer, set_directed_sale_version,
 };
 use crate::tests::fixtures::{oracle_price_expired_for, stale_oracle_price};
 use crate::tests::query::common::{CUSTODIAN, OWNER};
@@ -354,6 +354,70 @@ fn illegal_contains(err: ContractError, needle: &str) {
     }
 }
 
+fn not_found_contains(err: ContractError, needle: &str) {
+    match err {
+        ContractError::NotFoundError { message } => {
+            assert!(message.contains(needle), "message: {}", message);
+        }
+        other => panic!("expected NotFoundError, got {:?}", other),
+    }
+}
+
+fn store_expired_offer(deps: &mut Deps, env: &Env, amounts: BTreeMap<String, Uint128>) {
+    store_expired_offer_at(deps, env.block.time, amounts);
+}
+
+fn store_expired_offer_past(deps: &mut Deps, env: &Env, amounts: BTreeMap<String, Uint128>) {
+    store_expired_offer_at(deps, env.block.time.minus_seconds(3_600), amounts);
+}
+
+fn store_expired_offer_at(
+    deps: &mut Deps,
+    expires_at: Timestamp,
+    amounts: BTreeMap<String, Uint128>,
+) {
+    set_directed_sale_offer(
+        deps.as_mut().storage,
+        BORROWER,
+        &DirectedSaleOfferV1 {
+            amounts,
+            expires_at,
+        },
+    )
+    .unwrap();
+}
+
+fn cancel_single_zero(
+    deps: &mut Deps,
+    env: &Env,
+    sender: &str,
+    asset_id: &str,
+) -> Result<cosmwasm_std::Response, ContractError> {
+    let mut zeros = BTreeMap::new();
+    zeros.insert(asset_id.to_string(), Int128::zero());
+    adjust(deps, env, sender, zeros, Timestamp::from_nanos(0))
+}
+
+fn adjust_with_version(
+    deps: &mut Deps,
+    env: &Env,
+    sender: &str,
+    adjustments: BTreeMap<String, Int128>,
+    expires_at: Timestamp,
+    version: u64,
+) -> Result<cosmwasm_std::Response, ContractError> {
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(sender), &[]),
+        ExecuteMsg::AdjustDirectedCollateralSale {
+            adjustments,
+            expires_at,
+            version,
+        },
+    )
+}
+
 #[test]
 fn o1_o2_o3_offer_increase_decrease_cancel() {
     let (mut deps, env) = setup_healthy_borrower();
@@ -405,14 +469,15 @@ fn o4_other_addresses_cannot_mutate_the_borrower_offer() {
     for sender in [OTHER, OWNER, CUSTODIAN] {
         let err = set_offer(&mut deps, &env, sender, seize(400), future(&env)).unwrap_err();
         illegal_contains(err, "no debt");
-        set_offer(
+        let err = set_offer(
             &mut deps,
             &env,
             sender,
             BTreeMap::new(),
             Timestamp::from_nanos(1),
         )
-        .unwrap();
+        .unwrap_err();
+        not_found_contains(err, "directed sale offer");
         assert_eq!(
             get_directed_sale_offer(deps.as_ref().storage, BORROWER)
                 .unwrap()
@@ -1277,16 +1342,251 @@ fn fill_does_not_reset_version_and_increase_after_fill_is_residual() {
 }
 
 #[test]
-fn decrease_after_fill_clamps_and_succeeds() {
+fn decrease_after_full_fill_errors_without_bumping_version() {
     let (mut deps, env) = setup_healthy_borrower();
     set_offer(&mut deps, &env, BORROWER, seize(455), future(&env)).unwrap();
     liquidate(&mut deps, &env, OWNER, 450, seize(455)).unwrap();
-    let res = adjust(&mut deps, &env, BORROWER, delta(-50), future(&env)).expect("clamp -50");
-    assert_eq!(attr(&res, ATTRIBUTE_APPLIED_JSON), "{}");
-    assert_eq!(attr(&res, ATTRIBUTE_VERSION), "2");
+    let version = get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap();
+    let err = adjust(&mut deps, &env, BORROWER, delta(-50), future(&env)).unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        version
+    );
     assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn cancel_when_no_offer_errors_without_bumping_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+    let err = set_offer(
+        &mut deps,
+        &env,
+        BORROWER,
+        BTreeMap::new(),
+        Timestamp::from_nanos(0),
+    )
+    .unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn cancel_after_full_fill_errors_without_bumping_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    set_offer(&mut deps, &env, BORROWER, seize(455), future(&env)).unwrap();
+    liquidate(&mut deps, &env, OWNER, 450, seize(455)).unwrap();
+    let version = get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap();
+    let err = set_offer(
+        &mut deps,
+        &env,
+        BORROWER,
+        BTreeMap::new(),
+        Timestamp::from_nanos(0),
+    )
+    .unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        version
+    );
+}
+
+#[test]
+fn cancel_on_expired_stored_offer_errors_without_bumping_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    store_expired_offer(&mut deps, &env, seize(100));
+    set_directed_sale_version(deps.as_mut().storage, BORROWER, 0).unwrap();
+    let err = set_offer(
+        &mut deps,
+        &env,
+        BORROWER,
+        BTreeMap::new(),
+        Timestamp::from_nanos(0),
+    )
+    .unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+    assert_eq!(
+        get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+            .unwrap()
+            .unwrap()
+            .amounts,
+        seize(100)
+    );
+}
+
+#[test]
+fn reduce_when_no_offer_errors_without_bumping_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let err = adjust(&mut deps, &env, BORROWER, delta(-10), future(&env)).unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn reduce_on_expired_stored_offer_errors_without_bumping_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    store_expired_offer_past(&mut deps, &env, seize(400));
+    set_directed_sale_version(deps.as_mut().storage, BORROWER, 2).unwrap();
+    let err = adjust(&mut deps, &env, BORROWER, delta(-100), future(&env)).unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        2
+    );
+}
+
+#[test]
+fn all_zero_cancel_fails_when_no_offer_or_expired_offer() {
+    let (mut deps, env) = setup_healthy_borrower();
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+    let err = cancel_single_zero(&mut deps, &env, BORROWER, COLLATERAL_DENOM).unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+
+    store_expired_offer_past(&mut deps, &env, seize(50));
+    set_directed_sale_version(deps.as_mut().storage, BORROWER, 0).unwrap();
+    let err = cancel_single_zero(&mut deps, &env, BORROWER, COLLATERAL_DENOM).unwrap_err();
+    not_found_contains(err, "directed sale offer");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn wrong_version_without_live_offer_fails_illegal_argument_not_not_found() {
+    let (mut deps, env) = setup_healthy_borrower();
+    for adjustments in [BTreeMap::new(), {
+        let mut m = BTreeMap::new();
+        m.insert(COLLATERAL_DENOM.to_string(), Int128::from(-10i128));
+        m
+    }] {
+        let err = adjust_with_version(&mut deps, &env, BORROWER, adjustments, future(&env), 99)
+            .unwrap_err();
+        illegal_contains(err, "version must be");
+        assert_eq!(
+            get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn negative_only_on_absent_asset_leaves_live_offer_and_emits_empty_applied() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let mut absent = BTreeMap::new();
+    absent.insert(UNRELIABLE_COLLATERAL.to_string(), Int128::from(-50i128));
+    let res = adjust(&mut deps, &env, BORROWER, absent, future(&env)).expect("noop reduce");
+    assert_eq!(attr(&res, ATTRIBUTE_APPLIED_JSON), "{}");
+    assert_eq!(attr(&res, ATTRIBUTE_VERSION), "2");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(100));
+    assert_eq!(stored.expires_at, exp);
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        2
+    );
+}
+
+#[test]
+fn increase_after_expired_offer_with_other_asset_drops_stale_denom() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let mut stale_b = BTreeMap::new();
+    stale_b.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(400));
+    store_expired_offer(&mut deps, &env, stale_b);
+    set_directed_sale_version(deps.as_mut().storage, BORROWER, 0).unwrap();
+
+    let exp = future(&env);
+    let mut mixed = BTreeMap::new();
+    mixed.insert(COLLATERAL_DENOM.to_string(), Int128::from(50i128));
+    mixed.insert(UNRELIABLE_COLLATERAL.to_string(), Int128::from(-20i128));
+    let res = adjust(&mut deps, &env, BORROWER, mixed, exp).expect("mixed increase");
+    assert_eq!(
+        attr(&res, ATTRIBUTE_APPLIED_JSON),
+        format!(r#"{{"{}":"50"}}"#, COLLATERAL_DENOM)
+    );
+    assert_eq!(attr(&res, ATTRIBUTE_VERSION), "1");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(50));
+    assert_eq!(stored.expires_at, exp);
+    assert!(!stored.amounts.contains_key(UNRELIABLE_COLLATERAL));
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn partial_fill_then_over_reduce_clamps_clears_and_bumps_version() {
+    let (mut deps, env) = setup_healthy_borrower();
+    set_offer(&mut deps, &env, BORROWER, seize(200), future(&env)).unwrap();
+    liquidate(&mut deps, &env, OWNER, 99, seize(100)).expect("partial fill");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(100));
+
+    let res = adjust(&mut deps, &env, BORROWER, delta(-200), future(&env)).expect("over-reduce");
+    assert_eq!(
+        attr(&res, ATTRIBUTE_APPLIED_JSON),
+        format!(r#"{{"{}":"-100"}}"#, COLLATERAL_DENOM)
+    );
+    assert_eq!(attr(&res, ATTRIBUTE_EXPIRES_AT), "0");
+    assert_eq!(attr(&res, ATTRIBUTE_VERSION), "2");
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        2
+    );
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn increase_with_expired_stored_offer_ignores_stale_amounts() {
+    let (mut deps, env) = setup_healthy_borrower();
+    store_expired_offer(&mut deps, &env, seize(400));
+    set_directed_sale_version(deps.as_mut().storage, BORROWER, 0).unwrap();
+    let exp = future(&env);
+    adjust(&mut deps, &env, BORROWER, delta(50), exp).expect("fresh increase");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(50));
+    assert_eq!(stored.expires_at, exp);
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        1
+    );
 }
 
 #[test]
