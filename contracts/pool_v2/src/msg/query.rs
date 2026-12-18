@@ -22,7 +22,10 @@ pub enum QueryMsg {
     /// from liquidation LTV (`liquidation_unpriceable_collateral`: not seizable in a partial
     /// liquidation; swept on a write-off), `directed_sale_offer` (present when set, including
     /// after expiry; absent when never set, cancelled, or fully filled), and `directed_sale_version`
-    /// (mutate nonce; `0` if never adjusted; survives fill and cancel).
+    /// (mutate nonce; `0` if never adjusted; survives fill and cancel). A stale lending-denom
+    /// price returns `health: "unknown"` with `health_unknown_reason` and `loan_to_value: "0"`;
+    /// `liquidation_health: "unknown"` and `liquidation_ltv: "0"` when that price is past
+    /// `max_liquidation_staleness_seconds`.
     #[returns(BorrowerPositionResponseV1)]
     GetBorrowerPosition { address: String },
     /// Collateral required for a given loan amount (for UI). Per-asset `required` entries

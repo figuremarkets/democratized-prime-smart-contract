@@ -96,6 +96,33 @@ pub fn drop_unpriceable_collateral(
     Ok(())
 }
 
+/// Like [`drop_unpriceable_collateral`], but does not error when the lending denom price is stale.
+/// Still errors when the lending denom price is missing. When the lending denom price is stale,
+/// removes it from `prices` and returns `Ok(true)`; otherwise returns `Ok(false)`.
+pub fn drop_unpriceable_collateral_allowing_stale_lending(
+    prices: &mut PriceMapResponse,
+    lending_denom: &str,
+    block_time: &Timestamp,
+) -> Result<bool, ContractError> {
+    let lending_stale = prices
+        .get(lending_denom)
+        .ok_or_else(|| not_found(format!("Price of asset: {lending_denom}")))?
+        .is_stale(*block_time);
+
+    let drop: Vec<String> = prices
+        .iter()
+        .filter(|(id, p)| *id != lending_denom && (p.is_stale(*block_time) || p.is_zero_price()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for asset_id in drop {
+        prices.remove(&asset_id);
+    }
+    if lending_stale {
+        prices.remove(lending_denom);
+    }
+    Ok(lending_stale)
+}
+
 /// Ensures each listed asset has a stored oracle price that is not stale.
 pub fn require_fresh_asset_prices(
     querier: &QuerierWrapper,
@@ -215,4 +242,70 @@ pub fn drop_unpriceable_for_liquidation(
         unpriceable,
         unpriceable_last_known,
     })
+}
+
+/// Like [`drop_unpriceable_for_liquidation`], but does not error when the lending denom price is
+/// past `max_liquidation_staleness_seconds`. Still errors when the lending denom price is missing.
+/// Returns `(LiquidationPrices, lending_too_old)`.
+pub fn drop_unpriceable_for_liquidation_allowing_stale_lending(
+    mut price_data: PriceMapResponse,
+    block_time: &Timestamp,
+    contract_state: &ContractStateV1,
+    borrower_collateral: &BorrowerCollateralV1,
+) -> Result<(LiquidationPrices, bool), ContractError> {
+    let lending_denom = &contract_state.lending_denom.name;
+    let lending_too_old = {
+        let lending_price = price_data.get(lending_denom).ok_or_else(|| {
+            not_found(format!(
+                "Price of lending denom is missing: {lending_denom}"
+            ))
+        })?;
+        liquidation_price_too_old(
+            lending_price,
+            *block_time,
+            contract_state.max_liquidation_staleness_seconds,
+        )
+    };
+    if lending_too_old {
+        price_data.remove(lending_denom);
+    }
+
+    let mut unpriceable = HashSet::new();
+    let mut unpriceable_last_known = PriceMapResponse::new();
+    for (asset_id, amount) in borrower_collateral.amounts.iter() {
+        if *amount == 0 {
+            continue;
+        }
+        match price_data.get(asset_id) {
+            None => {
+                unpriceable.insert(asset_id.clone());
+            }
+            Some(p) if p.is_zero_price() => {
+                unpriceable.insert(asset_id.clone());
+            }
+            Some(p)
+                if liquidation_price_too_old(
+                    p,
+                    *block_time,
+                    contract_state.max_liquidation_staleness_seconds,
+                ) =>
+            {
+                unpriceable.insert(asset_id.clone());
+                unpriceable_last_known.insert(asset_id.clone(), p.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    for asset_id in &unpriceable {
+        price_data.remove(asset_id);
+    }
+
+    Ok((
+        LiquidationPrices {
+            prices: price_data,
+            unpriceable,
+            unpriceable_last_known,
+        },
+        lending_too_old,
+    ))
 }
