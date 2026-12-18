@@ -30,7 +30,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Borrow against collateral. Starting a loan from zero debt or holding an expired directed-sale offer deletes the stored offer; a live offer on an open loan is kept unchanged.",
+      "description": "Borrow against collateral. Starting a loan from zero debt or holding an expired directed-sale offer deletes the stored offer. A live offer on an open loan is clamped to collateral still held and scaled down to the payoff cap for the current scaled debt when fresh prices are available; it never grows and keeps the stored `expires_at`.",
       "type": "object",
       "required": [
         "borrow"
@@ -136,7 +136,7 @@
       "additionalProperties": false
     },
     {
-      "description": "Liquidate a borrower. Auth follows [`crate::model::LiquidationAccess`] (default liquidator-only). A live directed-sale offer that contains `collateral_to_seize` (non-empty subset) skips the pre-state liquidatable check and the load-bearing unpriceable owner check. The write-off sweep of unpriceable collateral still requires the owner. After state is saved, any successful liquidation deletes a stored directed-sale offer when scaled debt hits zero, on a write-off, or when the offer is expired; otherwise it clamps and scales the remaining live offer (after subtracting the seized amounts on a directed fill) to the remaining payoff cap when fresh prices are available. Permissionless still requires the owner when unpriceable collateral is load-bearing or a write-off would sweep it. Liquidator repays via funds (one coin, lending denom); full scaled-debt cancel is `ceil(scaled · borrow_index)`, excess refunded. Seized collateral value must be in [100%, liquidation_bonus_rate] of the amount repaid, except a write-off, or a full repay that seizes nothing, waives the 100% floor. A write-off requires pre-seizure priced collateral market value below the debt payoff; otherwise emptying the map requires the full payoff. A write-off sweeps every remaining collateral unit to the liquidator. A full repay leaves that collateral in place.",
+      "description": "Liquidate a borrower. Auth follows [`crate::model::LiquidationAccess`] (default liquidator-only). A live directed-sale offer that contains `collateral_to_seize` (non-empty subset) skips the pre-state liquidatable check and the load-bearing unpriceable owner check. The write-off sweep of unpriceable collateral still requires the owner. After state is saved, any successful liquidation deletes a stored directed-sale offer when scaled debt hits zero, on a write-off, or when the offer is expired; otherwise it clamps and scales the remaining live offer (after subtracting the seized amounts) to the remaining payoff cap when fresh prices are available. Permissionless still requires the owner when unpriceable collateral is load-bearing or a write-off would sweep it. Liquidator repays via funds (one coin, lending denom); full scaled-debt cancel is `ceil(scaled · borrow_index)`, excess refunded. Seized collateral value must be in [100%, liquidation_bonus_rate] of the amount repaid, except a write-off, or a full repay that seizes nothing, waives the 100% floor. A write-off requires pre-seizure priced collateral market value below the debt payoff; otherwise emptying the map requires the full payoff. A write-off sweeps every remaining collateral unit to the liquidator. A full repay leaves that collateral in place.",
       "type": "object",
       "required": [
         "liquidate"

@@ -1,10 +1,11 @@
 //! One borrower-published collateral sale. Fill is `Liquidate` with a non-empty
 //! subset of this map, before `expires_at`.
 
-use cosmwasm_std::{Decimal256, Timestamp, Uint128, Uint256};
+use cosmwasm_std::{Decimal256, Timestamp, Uint128, Uint256, Uint512};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::convert::TryFrom;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct DirectedSaleOfferV1 {
@@ -154,9 +155,10 @@ fn floor_share(amount: u128, cap_usd: Decimal256, offer_usd: Decimal256) -> Opti
     if denominator.is_zero() {
         return None;
     }
-    let numerator = Uint256::from(amount).checked_mul(cap_usd.atomics()).ok()?;
-    let quotient = numerator.checked_div(denominator).ok()?;
-    quotient.to_string().parse().ok()
+    let product = Uint256::from(amount).full_mul(cap_usd.atomics());
+    let denominator512 = Uint512::from(denominator);
+    let quotient = product / denominator512;
+    Uint128::try_from(quotient).ok().map(|u| u.u128())
 }
 
 #[cfg(test)]
@@ -293,5 +295,20 @@ mod tests {
         let amounts = map(&[("a", 100), ("b", 100)]);
         let held = balances(&[("a", 40)]);
         assert_eq!(clamp_to_balances(&amounts, &held), map(&[("a", 40)]));
+    }
+
+    #[test]
+    fn floor_share_uses_wide_mul_to_avoid_uint256_overflow() {
+        let amount = u128::MAX;
+        let cap_atomics = Uint256::from(1u128) << 129;
+        let cap_usd = Decimal256::from_atomics(cap_atomics, 18).expect("cap atomics");
+        let offer_usd = Decimal256::from_atomics(cap_atomics << 1, 18).expect("offer atomics");
+        assert!(
+            Uint256::from(amount)
+                .checked_mul(cap_usd.atomics())
+                .is_err(),
+            "product must overflow Uint256 for this test"
+        );
+        assert_eq!(floor_share(amount, cap_usd, offer_usd), Some(u128::MAX / 2));
     }
 }

@@ -51,8 +51,9 @@ pub enum ExecuteMsg {
     Receive(Cw20ReceiveMsg),
 
     /// Borrow against collateral. Starting a loan from zero debt or holding an expired
-    /// directed-sale offer deletes the stored offer; a live offer on an open loan is kept
-    /// unchanged.
+    /// directed-sale offer deletes the stored offer. A live offer on an open loan is clamped
+    /// to collateral still held and scaled down to the payoff cap for the current scaled debt
+    /// when fresh prices are available; it never grows and keeps the stored `expires_at`.
     Borrow { amount: Uint128 },
 
     /// Repay borrowed amount (from info.funds). Full close is `ceil(scaled · borrow_index)`;
@@ -89,8 +90,8 @@ pub enum ExecuteMsg {
     /// sweep of unpriceable collateral still requires the owner. After state is saved, any
     /// successful liquidation deletes a stored directed-sale offer when scaled debt hits zero,
     /// on a write-off, or when the offer is expired; otherwise it clamps and scales the
-    /// remaining live offer (after subtracting the seized amounts on a directed fill) to the
-    /// remaining payoff cap when fresh prices are available.
+    /// remaining live offer (after subtracting the seized amounts) to the remaining payoff cap
+    /// when fresh prices are available.
     /// Permissionless still requires the owner when unpriceable collateral is load-bearing or a
     /// write-off would sweep it. Liquidator repays via funds (one coin, lending denom); full
     /// scaled-debt cancel is `ceil(scaled · borrow_index)`, excess refunded. Seized collateral

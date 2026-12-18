@@ -23,7 +23,8 @@ pub enum QueryMsg {
     /// liquidation; swept on a write-off), `directed_sale_offer` (present when set, including
     /// after expiry; absent when never set, cancelled, fully filled, deleted by a closed loan
     /// (full repay or write-off), deleted by `Borrow` from zero debt, deleted on expiry
-    /// (`Borrow`/`Repay`/`Liquidate`), or shrunk to empty after a debt decrease), and
+    /// (`Borrow`/`Repay`/`Liquidate`), or shrunk to empty by a `Borrow`, `Repay`, or
+    /// `Liquidate` re-fit), and
     /// `directed_sale_version` (mutate nonce; `0` if never adjusted; survives fill and cancel).
     #[returns(BorrowerPositionResponseV1)]
     GetBorrowerPosition { address: String },

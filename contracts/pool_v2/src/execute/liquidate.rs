@@ -57,9 +57,9 @@
 //! load-bearing half of the owner gate. The write-off sweep, bonus cap, and post-state health
 //! check still apply. An empty seize never matches an offer. The match uses the offer
 //! from the start of the call. After debt and collateral are saved, scaled debt of 0 or an
-//! expired listing clears the row. Otherwise a directed fill starts from the offer minus the
-//! seize, and every other successful call starts from the original offer; both are clamped to
-//! the collateral just saved and shrunk to the fresh-price payoff cap. An oversized seize
+//! expired listing clears the row. Otherwise every successful call starts from the offer minus
+//! the seized amounts, is clamped to the collateral just saved, and shrunk to the fresh-price
+//! payoff cap. An oversized seize
 //! fails the value band and reverts, so the stored offer is unchanged.
 //!
 //! **Flow (see numbered sections in `liquidate`):** auth → debt/collateral checks → prices →
@@ -94,8 +94,8 @@ use crate::storage::{
 };
 use crate::utils::{
     apply_pro_rata_liquidity_index_haircut, assert_liquidator,
-    calculate_total_collateral_value_usd, format_as_percent_string,
-    get_asset_prices_for_liquidation, get_borrower_health, scaled_to_underlying_borrow,
+    calculate_total_collateral_value_usd, drop_unpriceable_collateral, format_as_percent_string,
+    get_borrower_health, get_price_from_oracle, scaled_to_underlying_borrow,
     scaled_to_underlying_borrow_ceil, underlying_to_scaled_borrow, update_reserve_indexes,
     validate_single_coin_denom, LiquidationPrices, WithRates,
 };
@@ -103,6 +103,7 @@ use cosmwasm_std::{
     ensure, Addr, BankMsg, Coin, Decimal256, DepsMut, Env, MessageInfo, Response, Storage, Uint128,
 };
 use democratized_prime_lib::common::assert_owner;
+use democratized_prime_lib::price_oracle::model::PriceMapResponse;
 use std::collections::{BTreeMap, HashSet};
 
 pub const ACTION: &str = "liquidate";
@@ -163,12 +164,31 @@ pub fn liquidate(
     );
 
     // ---------- 3. Must be liquidatable (LTV >= liquidation_rate) ----------
-    let quoted = get_asset_prices_for_liquidation(
+    let lending_denom = &contract.lending_denom.name;
+    let mut oracle_asset_ids: Vec<String> = vec![lending_denom.clone()];
+    oracle_asset_ids.extend(borrower_collateral.amounts.keys().cloned());
+    let raw_prices = get_price_from_oracle(
         &deps.querier,
+        &contract.price_oracle_address,
+        &oracle_asset_ids,
+        true,
+    )?;
+    let quoted = crate::utils::drop_unpriceable_for_liquidation(
+        raw_prices.clone(),
         &env.block.time,
         &contract,
         &borrower_collateral,
     )?;
+    // Borrow-side fresh filter on the same oracle response. When lending is only last-known
+    // within the liquidation bound, shrink is skipped without a second oracle query.
+    let sync_fresh_prices = {
+        let mut borrow_side = raw_prices.clone();
+        if drop_unpriceable_collateral(&mut borrow_side, lending_denom, &env.block.time).is_ok() {
+            borrow_side
+        } else {
+            PriceMapResponse::new()
+        }
+    };
     let asset_prices = &quoted.prices;
     // Nothing priceable: an empty seize is the owner write-off. A non-zero entry still
     // hits the seize ban below. A priced holding with an empty seize is still rejected.
@@ -499,11 +519,7 @@ pub fn liquidate(
     // The seize was matched against `stored_offer` before the band check. Shrink only
     // the listing that survived that check, against the collateral and debt just saved.
     if let Some(offer) = stored_offer {
-        let basis = if directed_fill {
-            subtract_seize(&offer.amounts, collateral_to_seize)
-        } else {
-            offer.amounts
-        };
+        let basis = subtract_seize(&offer.amounts, collateral_to_seize);
         let saved_scaled = if bad_debt { 0 } else { new_scaled_debt };
         sync_directed_sale_after_debt_decrease(
             deps.storage,
@@ -517,6 +533,7 @@ pub fn liquidate(
                 basis,
                 expires_at: offer.expires_at,
             },
+            Some(&sync_fresh_prices),
         )?;
     }
 

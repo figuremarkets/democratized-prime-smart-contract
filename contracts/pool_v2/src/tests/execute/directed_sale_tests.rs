@@ -21,16 +21,18 @@ use crate::storage::{
 };
 use crate::tests::fixtures::{oracle_price_expired_for, stale_oracle_price};
 use crate::tests::query::common::{CUSTODIAN, OWNER};
+use crate::utils::{scaled_to_underlying_borrow, scaled_to_underlying_borrow_ceil};
 use cosmwasm_std::testing::{message_info, mock_env, MockApi};
 use cosmwasm_std::{
     coin, coins, from_json, to_json_binary, Addr, BankMsg, ContractResult, CosmosMsg, Decimal256,
     Env, Int128, MemoryStorage, OwnedDeps, QuerierResult, SystemError, SystemResult, Timestamp,
-    Uint128, WasmQuery,
+    Uint128, Uint256, WasmQuery,
 };
 use democratized_prime_lib::price_oracle::model::{AssetPriceResponseV1, PriceMapResponse};
 use democratized_prime_lib::price_oracle::msg::query::QueryMsg as PriceOracleQueryMsg;
 use provwasm_mocks::mock_provenance_dependencies;
 use std::collections::{BTreeMap, HashMap};
+use std::convert::TryFrom;
 use std::str::FromStr;
 
 const BORROWER: &str = "tp1q8n4v4m0hm8v0a7n697nwtpzhfsz3f4d40lnsu";
@@ -90,6 +92,13 @@ fn default_instantiate_msg() -> InstantiateMsg {
 
 fn price_entry(price: &str) -> AssetPriceResponseV1 {
     AssetPriceResponseV1::new(Decimal256::from_str(price).unwrap(), 0, u64::MAX)
+}
+
+fn collateral_price_entry(display_usd: &str, precision: u32) -> AssetPriceResponseV1 {
+    let mut entry =
+        AssetPriceResponseV1::new(Decimal256::from_str(display_usd).unwrap(), 0, u64::MAX);
+    entry.precision = precision;
+    entry
 }
 
 fn set_oracle_prices(
@@ -980,18 +989,15 @@ fn c1_classic_liquidate_emits_directed_sale_false() {
 }
 
 #[test]
-fn c3_non_exact_seize_on_liquidatable_book_keeps_the_offer() {
+fn c3_non_exact_seize_on_liquidatable_book_subtracts_seized_from_offer() {
     let (mut deps, env) = setup_liquidatable_borrower();
     set_offer(&mut deps, &env, BORROWER, seize(100), future(&env)).unwrap();
     let res = liquidate(&mut deps, &env, OWNER, 374, seize(455)).expect("classic");
     assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "false");
-    assert_eq!(
-        get_directed_sale_offer(deps.as_ref().storage, BORROWER)
-            .unwrap()
-            .unwrap()
-            .amounts,
-        seize(100)
-    );
+    // Seize consumed the entire listed amount; sync clears the row.
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -1041,22 +1047,17 @@ fn c3_partial_does_not_block_later_classic_liquidation() {
     set_oracle_prices(&mut deps.querier, prices_with_collateral("0.75"));
     let res = liquidate(&mut deps, &env, OWNER, 340, seize(455)).expect("classic over remaining");
     assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "false");
-    // Remaining debt 161 at index 1, price 0.75. Cap is 161 * 1.02. Listing USD is
-    // 355 * 0.75. floor(355 * 164.22 / 266.25) = 218. Balance left is 445, so the
-    // clamp does not reduce 355 before that floor.
+    // Classic seize removed more than the listed 355 units, so the basis is empty and
+    // the offer is cleared before collateral is re-read.
     assert_eq!(
         get_reserve_state_v1(deps.as_ref().storage)
             .unwrap()
             .borrow_index,
         Decimal256::one()
     );
-    assert_eq!(
-        get_directed_sale_offer(deps.as_ref().storage, BORROWER)
-            .unwrap()
-            .unwrap()
-            .amounts,
-        seize(218)
-    );
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -1518,10 +1519,11 @@ fn borrow_after_full_repay_leaves_no_offer() {
 }
 
 #[test]
-fn larger_borrow_keeps_a_live_offer() {
+fn borrow_fits_oversized_live_offer_against_current_scaled() {
     let (mut deps, env) = setup_healthy_borrower();
     let exp = future(&env);
-    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let version = get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap();
     borrow_more(&mut deps, &env, 20).unwrap();
     assert_eq!(
         get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
@@ -1530,7 +1532,72 @@ fn larger_borrow_keeps_a_live_offer() {
     let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
         .unwrap()
         .unwrap();
+    // Cap for scaled 600 before the borrow uses ceil(underlying payoff) × bonus:
+    // floor(1000 * (600 * 1.02) / 1000) = 612.
+    assert_eq!(stored.amounts, seize(612));
+    assert_eq!(stored.expires_at, exp);
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        version
+    );
+}
+
+#[test]
+fn borrow_keeps_a_live_offer_already_within_the_cap() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let version = get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap();
+    borrow_more(&mut deps, &env, 20).unwrap();
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.amounts, seize(100));
+    assert_eq!(stored.expires_at, exp);
+    assert_eq!(
+        get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
+        version
+    );
+}
+
+#[test]
+fn borrow_clamps_a_live_offer_to_the_listed_collateral_balance() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let mut prices = prices_with_collateral("1.0");
+    prices.insert(UNRELIABLE_COLLATERAL.to_string(), price_entry("1.0"));
+    set_oracle_prices(&mut deps.querier, prices);
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(
+            &Addr::unchecked(BORROWER),
+            &[coin(200, UNRELIABLE_COLLATERAL)],
+        ),
+        ExecuteMsg::AddCollateral {},
+    )
+    .unwrap();
+    let exp = future(&env);
+    let mut offer = BTreeMap::new();
+    offer.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(200));
+    set_offer(&mut deps, &env, BORROWER, offer, exp).unwrap();
+    let mut to_remove = BTreeMap::new();
+    to_remove.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(150));
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(BORROWER), &[]),
+        ExecuteMsg::RemoveCollateral { to_remove },
+    )
+    .expect("remove stays healthy");
+    borrow_more(&mut deps, &env, 20).unwrap();
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    // The listed 200 is worth less than the 612 cap, so only the clamp to the 50 still held
+    // applies.
+    let mut expected = BTreeMap::new();
+    expected.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(50));
+    assert_eq!(stored.amounts, expected);
     assert_eq!(stored.expires_at, exp);
 }
 
@@ -1595,4 +1662,281 @@ fn directed_fill_of_a_subset_applies_the_cap_to_what_remains() {
         get_directed_sale_version(deps.as_ref().storage, BORROWER).unwrap(),
         1
     );
+}
+
+#[test]
+fn full_repay_directed_subset_seize_clears_offer_when_basis_remains() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let res = liquidate(&mut deps, &env, OWNER, 600, seize(600)).expect("full repay subset");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "true");
+    assert_eq!(
+        get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn classic_write_off_with_live_offer_clears_directed_sale() {
+    let (mut deps, env) = setup_liquidatable_borrower();
+    set_offer(&mut deps, &env, BORROWER, seize(100), future(&env)).unwrap();
+    set_oracle_prices(&mut deps.querier, prices_with_collateral("0.0005"));
+    let res = liquidate(&mut deps, &env, OWNER, 1, seize(1000)).expect("classic write-off");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "false");
+    assert_eq!(
+        get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap(),
+        0
+    );
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn repay_cap_uses_ceil_when_borrow_index_above_one() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let mut later = env.clone();
+    later.block.time = later.block.time.plus_seconds(3601);
+    let exp = later.block.time.plus_seconds(3_600);
+    set_offer(&mut deps, &later, BORROWER, seize(1000), exp).unwrap();
+    repay(&mut deps, &later, 100).unwrap();
+    let reserve = get_reserve_state_v1(deps.as_ref().storage).unwrap();
+    let scaled = get_scaled_borrow(deps.as_ref().storage, BORROWER).unwrap();
+    assert!(reserve.borrow_index > Decimal256::one());
+    let payoff_floor = scaled_to_underlying_borrow(scaled, reserve.borrow_index).unwrap();
+    let payoff_ceil = scaled_to_underlying_borrow_ceil(scaled, reserve.borrow_index).unwrap();
+    assert!(payoff_ceil > payoff_floor);
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    let lending_usd = Decimal256::one();
+    let cap_ceil = lending_usd
+        .checked_mul(Decimal256::from_ratio(
+            Uint128::from(payoff_ceil),
+            Uint128::from(1u128),
+        ))
+        .unwrap()
+        .checked_mul(Decimal256::from_ratio(102u128, 100u128))
+        .unwrap();
+    let offer_usd = lending_usd
+        .checked_mul(Decimal256::from_ratio(
+            Uint128::from(1000u128),
+            Uint128::from(1u128),
+        ))
+        .unwrap();
+    let quotient = Uint256::from(1000u128).full_mul(cap_ceil.atomics())
+        / cosmwasm_std::Uint512::from(offer_usd.atomics());
+    let expected = Uint128::try_from(quotient).unwrap().u128();
+    assert_eq!(stored.amounts, seize(expected));
+}
+
+#[test]
+fn repay_with_stale_lending_price_keeps_clamped_offer() {
+    let (mut deps, env) = setup_borrower(100, "1.0");
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(800), exp).unwrap();
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(BORROWER), &[]),
+        ExecuteMsg::RemoveCollateral {
+            to_remove: seize(300),
+        },
+    )
+    .expect("remove stays healthy");
+    let mut prices = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(COLLATERAL_DENOM.to_string(), price_entry("1.0"));
+    set_oracle_prices(&mut deps.querier, prices);
+    repay(&mut deps, &env, 1).unwrap();
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(700));
+}
+
+#[test]
+fn liquidate_under_stale_collateral_price_keeps_clamped_listing() {
+    let (mut deps, env) = setup_liquidatable_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let mut prices = prices_with_collateral("0.83");
+    prices.insert(
+        COLLATERAL_DENOM.to_string(),
+        stale_oracle_price(Decimal256::from_str("0.83").unwrap(), env.block.time),
+    );
+    set_oracle_prices(&mut deps.querier, prices);
+    let res =
+        liquidate(&mut deps, &env, OWNER, 374, seize(455)).expect("directed stale shrink skipped");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "true");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    // Listed 1000 minus the directed seize of 455 leaves 545, equal to the post-seizure balance.
+    // The stale collateral price skips the dollar cap.
+    assert_eq!(stored.amounts, seize(545));
+    assert_eq!(stored.expires_at, exp);
+}
+
+#[test]
+fn liquidate_under_stale_collateral_price_clamps_listing_to_balance() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(BORROWER), &[]),
+        ExecuteMsg::RemoveCollateral {
+            to_remove: seize(50),
+        },
+    )
+    .expect("remove stays healthy");
+    let mut prices = prices_with_collateral("0.83");
+    prices.insert(
+        COLLATERAL_DENOM.to_string(),
+        stale_oracle_price(Decimal256::from_str("0.83").unwrap(), env.block.time),
+    );
+    set_oracle_prices(&mut deps.querier, prices);
+    let res = liquidate(&mut deps, &env, OWNER, 374, seize(455)).expect("directed fill");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "true");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    // Listed 1000 minus the seize of 455 leaves 545, above the 495 still held (950 - 455).
+    // The stale collateral price skips the dollar cap, so only the clamp applies.
+    assert_eq!(stored.amounts, seize(495));
+    assert_eq!(stored.expires_at, exp);
+}
+
+#[test]
+fn liquidate_with_stale_lending_price_skips_the_dollar_cap() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let mut prices = prices_with_collateral("1.0");
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    set_oracle_prices(&mut deps.querier, prices);
+    let res = liquidate(&mut deps, &env, OWNER, 99, seize(100)).expect("directed fill");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "true");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    // With fresh prices this would cap to 511. A stale lending price leaves 1000 - 100 = 900.
+    assert_eq!(stored.amounts, seize(900));
+    assert_eq!(stored.expires_at, exp);
+}
+
+#[test]
+fn liquidate_clamps_listing_to_post_seizure_collateral_balance() {
+    let (mut deps, env) = setup_borrower(400, "1.0");
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(BORROWER), &[]),
+        ExecuteMsg::RemoveCollateral {
+            to_remove: seize(300),
+        },
+    )
+    .expect("remove stays healthy");
+    let res = liquidate(&mut deps, &env, OWNER, 99, seize(100)).expect("subset");
+    assert_eq!(attr(&res, ATTRIBUTE_DIRECTED_SALE), "true");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    // Offer basis 900 exceeds the 600 balance left after the seize; sync clamps to 600, then
+    // caps to floor(600 * (301 * 1.02) / 600) = 307.
+    assert_eq!(stored.amounts, seize(307));
+}
+
+#[test]
+fn multi_asset_precision_shrink_and_clamp_to_empty() {
+    let (mut deps, env) = setup_healthy_borrower();
+    let mut prices = prices_with_collateral("1.0");
+    prices.insert(
+        COLLATERAL_DENOM.to_string(),
+        collateral_price_entry("1000000", 6),
+    );
+    set_oracle_prices(&mut deps.querier, prices.clone());
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    liquidate(&mut deps, &env, OWNER, 99, seize(100)).expect("precision-6 shrink");
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.amounts, seize(511));
+
+    let (mut deps, env) = setup_healthy_borrower();
+    let mut prices = prices_with_collateral("1.0");
+    prices.insert(
+        UNRELIABLE_COLLATERAL.to_string(),
+        collateral_price_entry("2000000000", 9),
+    );
+    set_oracle_prices(&mut deps.querier, prices);
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(
+            &Addr::unchecked(BORROWER),
+            &[coin(500_000_000, UNRELIABLE_COLLATERAL)],
+        ),
+        ExecuteMsg::AddCollateral {},
+    )
+    .unwrap();
+    let exp = future(&env);
+    let mut offer = seize(100);
+    offer.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(100_000_000));
+    set_offer(&mut deps, &env, BORROWER, offer, exp).unwrap();
+    repay(&mut deps, &env, 50).unwrap();
+    let stored = get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .unwrap();
+    assert!(stored
+        .amounts
+        .get(UNRELIABLE_COLLATERAL)
+        .is_some_and(|a| !a.is_zero()));
+
+    let (mut deps, env) = setup_borrower(50, "1.0");
+    let mut prices = prices_with_collateral("1.0");
+    prices.insert(UNRELIABLE_COLLATERAL.to_string(), price_entry("1.0"));
+    set_oracle_prices(&mut deps.querier, prices);
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(
+            &Addr::unchecked(BORROWER),
+            &[coin(200, UNRELIABLE_COLLATERAL)],
+        ),
+        ExecuteMsg::AddCollateral {},
+    )
+    .unwrap();
+    let exp = future(&env);
+    let mut offer = BTreeMap::new();
+    offer.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(100));
+    set_offer(&mut deps, &env, BORROWER, offer, exp).unwrap();
+    let mut to_remove = BTreeMap::new();
+    to_remove.insert(UNRELIABLE_COLLATERAL.to_string(), Uint128::new(200));
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        message_info(&Addr::unchecked(BORROWER), &[]),
+        ExecuteMsg::RemoveCollateral { to_remove },
+    )
+    .expect("remove listed collateral");
+    repay(&mut deps, &env, 1).unwrap();
+    assert!(get_directed_sale_offer(deps.as_ref().storage, BORROWER)
+        .unwrap()
+        .is_none());
 }

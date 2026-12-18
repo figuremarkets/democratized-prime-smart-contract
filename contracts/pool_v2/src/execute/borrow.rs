@@ -1,6 +1,7 @@
 use crate::constants::{
     ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER, ATTRIBUTE_SCALED_AMOUNT,
 };
+use crate::execute::directed_sale_sync::fit_live_offer_for_borrow;
 use crate::model::directed_sale::is_live;
 use crate::model::error::{illegal_argument, illegal_state, invalid_funds, ContractError};
 use crate::response::new_commit_message;
@@ -68,8 +69,6 @@ pub fn borrow(
     );
 
     let current_scaled = get_scaled_borrow(deps.storage, info.sender.as_str())?;
-    // Snapshot before the debt increases. A rejected borrow returns before the clear below.
-    let stored_offer = get_directed_sale_offer(deps.storage, info.sender.as_str())?;
     // LTV uses floored recorded debt. Using current_underlying + amount would understate it
     // (ceil on mint) and could allow a borrow slightly above margin_rate.
     let (scaled_delta, new_scaled, debt_after_u128) =
@@ -91,11 +90,20 @@ pub fn borrow(
     )?;
     validate_borrower_is_healthy(health, loan_to_value, &contract)?;
 
-    // A new loan, or an offer already at or past its deadline, is deleted. A live
-    // offer on an open loan keeps its amounts and expires_at; the listing does not grow.
-    if let Some(offer) = stored_offer.as_ref() {
-        if current_scaled == 0 || !is_live(offer, env.block.time) {
+    if let Some(offer) = get_directed_sale_offer(deps.storage, info.sender.as_str())? {
+        if current_scaled == 0 || !is_live(&offer, env.block.time) {
             clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
+        } else {
+            fit_live_offer_for_borrow(
+                deps.storage,
+                &contract,
+                info.sender.as_str(),
+                current_scaled,
+                reserve.borrow_index,
+                offer.amounts,
+                offer.expires_at,
+                &asset_prices,
+            )?;
         }
     }
 

@@ -164,10 +164,11 @@ pub struct BorrowerPositionResponseV1 {
     #[serde(default)]
     pub liquidation_unpriceable_collateral: Vec<String>,
     /// The borrower's directed-sale offer, including an expired one, which stays visible until
-    /// cleared by `Borrow`, `Repay`, `Liquidate`, or `AdjustDirectedCollateralSale`. `None` when
-    /// never set, cancelled, fully filled, deleted by a closed loan (full repay or write-off),
-    /// deleted by `Borrow` from zero debt, deleted on expiry (`Borrow`/`Repay`/`Liquidate`), or
-    /// shrunk to empty after a debt decrease.
+    /// cleared by `Borrow`, `Repay`, `Liquidate`, or cancelled via `AdjustDirectedCollateralSale`.
+    /// `None` when never set, cancelled, fully filled, deleted by a closed loan (full repay or
+    /// write-off), deleted by `Borrow` from zero debt, deleted on expiry
+    /// (`Borrow`/`Repay`/`Liquidate`), or shrunk to empty by a `Borrow`, `Repay`, or `Liquidate`
+    /// re-fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directed_sale_offer: Option<DirectedSaleOfferV1>,
     /// Directed-sale mutate nonce. `0` if this borrower has never set, adjusted, or cancelled.
