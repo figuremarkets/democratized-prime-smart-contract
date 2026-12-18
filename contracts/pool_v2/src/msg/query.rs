@@ -23,8 +23,15 @@ pub enum QueryMsg {
     /// liquidation; swept on a write-off), `directed_sale_offer` (present when set, including
     /// after expiry; absent when never set, cancelled, or fully filled), and `directed_sale_version`
     /// (mutate nonce; `0` if never adjusted; survives fill and cancel).
+    /// When `allow_stale_lending_price` is `Some(true)` and the lending denom price is stale,
+    /// returns the position with `health` set to `unknown` (and `liquidation_health` set to
+    /// `unknown` when past the liquidation staleness bound) instead of failing.
     #[returns(BorrowerPositionResponseV1)]
-    GetBorrowerPosition { address: String },
+    GetBorrowerPosition {
+        address: String,
+        #[serde(default)]
+        allow_stale_lending_price: Option<bool>,
+    },
     /// Collateral required for a given loan amount (for UI). Per-asset `required` entries
     /// include `satisfiable` so amount 0 is not confused with an unquotable feed. When
     /// `borrower` is set, held denoms omitted from existing-collateral credit are named in

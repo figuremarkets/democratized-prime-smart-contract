@@ -175,7 +175,15 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> Result<Binary, QueryError> 
         QueryMsg::Ownership {} => Ok(to_json_binary(&get_ownership(deps.storage)?)?),
         QueryMsg::GetState {} => query_state(deps, env),
         QueryMsg::GetReserve {} => query_reserve(deps, env),
-        QueryMsg::GetBorrowerPosition { address } => query_borrower_position(deps, env, &address),
+        QueryMsg::GetBorrowerPosition {
+            address,
+            allow_stale_lending_price,
+        } => query_borrower_position(
+            deps,
+            env,
+            &address,
+            allow_stale_lending_price.unwrap_or(false),
+        ),
         QueryMsg::GetCollateralRequirements {
             borrower,
             new_loan_amount,

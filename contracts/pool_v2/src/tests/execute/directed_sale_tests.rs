@@ -263,6 +263,7 @@ fn position(deps: &Deps, env: &Env) -> BorrowerPositionResponseV1 {
         env.clone(),
         QueryMsg::GetBorrowerPosition {
             address: BORROWER.to_string(),
+            allow_stale_lending_price: None,
         },
     )
     .expect("query");

@@ -331,6 +331,7 @@ fn assert_user_borrow(
         env.clone(),
         QueryMsg::GetBorrowerPosition {
             address: address.to_string(),
+            allow_stale_lending_price: None,
         },
     )
     .expect("GetBorrowerPosition query");
