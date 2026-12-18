@@ -50,11 +50,17 @@ pub enum ExecuteMsg {
     /// Called by the repo CW20 contract when a user Sends tokens to this pool. Payload specifies Withdraw/Transfer.
     Receive(Cw20ReceiveMsg),
 
-    /// Borrow against collateral.
+    /// Borrow against collateral. Starting a loan from zero debt or holding an expired
+    /// directed-sale offer deletes the stored offer. A live offer on an open loan is clamped
+    /// to collateral still held and scaled down to the payoff cap for the current scaled debt
+    /// when fresh prices are available; it never grows and keeps the stored `expires_at`.
     Borrow { amount: Uint128 },
 
     /// Repay borrowed amount (from info.funds). Full close is `ceil(scaled · borrow_index)`;
-    /// excess is refunded. Amounts that do not reduce scaled debt are rejected.
+    /// excess is refunded. Amounts that do not reduce scaled debt are rejected. A full repay
+    /// or an expired offer deletes any stored directed-sale offer; a partial repay clamps a
+    /// live offer to the collateral still held and scales it down to the remaining payoff cap
+    /// when fresh prices are available.
     Repay {},
 
     /// Add collateral (from info.funds).
@@ -67,11 +73,14 @@ pub enum ExecuteMsg {
 
     /// Adjust the sender's outstanding directed collateral sale. Positive amounts add to the
     /// live invitation; negative amounts subtract and clamp at zero per asset. An empty
-    /// `adjustments` map (or all zeros) cancels and ignores `expires_at`. An increase requires
-    /// `expires_at` strictly after block time and at most 7 days after it, and replaces the
-    /// stored deadline. A decrease ignores `expires_at` and keeps the stored deadline. `version`
-    /// must equal the stored nonce plus one (query `directed_sale_version`). Fill is `Liquidate`
-    /// with a non-empty subset of the unexpired outstanding map, which skips the pre-state liquidatable gate.
+    /// `adjustments` map (or all zeros) cancels a live offer and ignores `expires_at`; cancel and
+    /// decrease fail when there is no live offer (missing, cleared, or expired). An increase with
+    /// no live offer starts from empty amounts and does not reuse expired storage. An increase
+    /// requires `expires_at` strictly after block time and at most 7 days after it, and replaces
+    /// the stored deadline. A decrease ignores `expires_at` and keeps the live offer's deadline.
+    /// `version` must equal the stored nonce plus one (query `directed_sale_version`). Fill is
+    /// `Liquidate` with a non-empty subset of the unexpired outstanding map, which skips the
+    /// pre-state liquidatable gate.
     AdjustDirectedCollateralSale {
         adjustments: BTreeMap<String, Int128>,
         expires_at: Timestamp,
@@ -81,7 +90,11 @@ pub enum ExecuteMsg {
     /// Liquidate a borrower. Auth follows [`crate::model::LiquidationAccess`] (default liquidator-only).
     /// A live directed-sale offer that contains `collateral_to_seize` (non-empty subset) skips the
     /// pre-state liquidatable check and the load-bearing unpriceable owner check. The write-off
-    /// sweep of unpriceable collateral still requires the owner. Every other call is unchanged.
+    /// sweep of unpriceable collateral still requires the owner. After state is saved, any
+    /// successful liquidation deletes a stored directed-sale offer when scaled debt hits zero,
+    /// on a write-off, or when the offer is expired; otherwise it clamps and scales the
+    /// remaining live offer (after subtracting the seized amounts) to the remaining payoff cap
+    /// when fresh prices are available.
     /// Permissionless still requires the owner when unpriceable collateral is load-bearing or a
     /// write-off would sweep it. Liquidator repays via funds (one coin, lending denom); full
     /// scaled-debt cancel is `ceil(scaled · borrow_index)`, excess refunded. Seized collateral

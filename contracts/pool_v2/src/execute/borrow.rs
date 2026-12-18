@@ -1,11 +1,14 @@
 use crate::constants::{
     ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER, ATTRIBUTE_SCALED_AMOUNT,
 };
+use crate::execute::directed_sale_sync::fit_live_offer_for_borrow;
+use crate::model::directed_sale::is_live;
 use crate::model::error::{illegal_argument, illegal_state, invalid_funds, ContractError};
 use crate::response::new_commit_message;
 use crate::storage::{
-    get_borrower_collateral, get_borrower_require_commit, get_contract_state_v1, get_scaled_borrow,
-    set_reserve_state_v1, set_scaled_borrow,
+    clear_directed_sale_offer, get_borrower_collateral, get_borrower_require_commit,
+    get_contract_state_v1, get_directed_sale_offer, get_scaled_borrow, set_reserve_state_v1,
+    set_scaled_borrow,
 };
 use crate::utils::{
     debt_after_borrow, get_asset_prices_for_borrower, get_borrower_health,
@@ -86,6 +89,23 @@ pub fn borrow(
         debt_after,
     )?;
     validate_borrower_is_healthy(health, loan_to_value, &contract)?;
+
+    if let Some(offer) = get_directed_sale_offer(deps.storage, info.sender.as_str())? {
+        if current_scaled == 0 || !is_live(&offer, env.block.time) {
+            clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
+        } else {
+            fit_live_offer_for_borrow(
+                deps.storage,
+                &contract,
+                info.sender.as_str(),
+                current_scaled,
+                reserve.borrow_index,
+                offer.amounts,
+                offer.expires_at,
+                &asset_prices,
+            )?;
+        }
+    }
 
     set_scaled_borrow(deps.storage, info.sender.as_str(), new_scaled)?;
 
