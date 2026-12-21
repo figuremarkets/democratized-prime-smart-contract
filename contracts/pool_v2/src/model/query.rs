@@ -151,9 +151,10 @@ pub struct BorrowerPositionResponseV1 {
     /// When `health` is `"unknown"` because the lending-denom borrow-side price is stale,
     /// names that denom. While the lending price is stale for borrow-side valuation but still
     /// within `max_liquidation_staleness_seconds` for liquidation, `health` is `"unknown"` with
-    /// this field set and [`Self::liquidation_health`] may still be computed. When
-    /// [`Self::liquidation_health`] is `"unknown"` only because the lending price is past that
-    /// bound, this field is unset. Other unknown reasons (e.g. arithmetic limits) may also appear here.
+    /// this field set and [`Self::liquidation_health`] may still be computed. Once the lending
+    /// price is also past `max_liquidation_staleness_seconds`, both `health` and
+    /// [`Self::liquidation_health`] are `"unknown"` and this field remains set. Other unknown
+    /// reasons (e.g. arithmetic limits) may also appear here.
     pub health_unknown_reason: Option<String>,
     /// Loan-to-value using last-known prices within `max_liquidation_staleness_seconds`
     /// (same bound as Liquidate). "0" if no collateral, or when [`Self::liquidation_health`]
