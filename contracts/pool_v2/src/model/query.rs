@@ -141,20 +141,24 @@ pub struct BorrowerPositionResponseV1 {
     pub unpriceable_collateral: Vec<String>,
     /// Total collateral value in USD (after haircuts). "0" if no collateral or oracle unavailable.
     pub collateral_value_usd: String,
-    /// Loan-to-value (debt value / collateral value). "0" if no collateral.
+    /// Loan-to-value (debt value / collateral value). "0" if no collateral, or when
+    /// [`Self::health`] is `"unknown"` because the lending-denom price is stale.
     /// Uses fresh oracle prices (same bound as Borrow): stale collateral is omitted.
     pub loan_to_value: String,
     /// Health state (serializes as "healthy" | "unhealthy" | "liquidatable" | "no_collateral" | "unknown").
     /// Uses the same fresh-price LTV as [`Self::loan_to_value`].
     pub health: BorrowerHealthResponseV1,
-    /// When `health` (or [`Self::liquidation_health`]) is "unknown", the reason LTV could not
-    /// be computed (e.g. missing lending-denom price). One field covers both views: the
-    /// liquidation price map is a collateral superset of the borrow-side map whenever the
-    /// lending denom is usable, so a successful borrow-side health implies liquidation health
-    /// can also be computed.
+    /// When `health` is `"unknown"` because the lending-denom borrow-side price is stale,
+    /// names that denom. While the lending price is stale for borrow-side valuation but still
+    /// within `max_liquidation_staleness_seconds` for liquidation, `health` is `"unknown"` with
+    /// this field set and [`Self::liquidation_health`] may still be computed. Once the lending
+    /// price is also past `max_liquidation_staleness_seconds`, both `health` and
+    /// [`Self::liquidation_health`] are `"unknown"` and this field remains set. Other unknown
+    /// reasons (e.g. arithmetic limits) may also appear here.
     pub health_unknown_reason: Option<String>,
     /// Loan-to-value using last-known prices within `max_liquidation_staleness_seconds`
-    /// (same bound as Liquidate). "0" if no collateral.
+    /// (same bound as Liquidate). "0" if no collateral, or when [`Self::liquidation_health`]
+    /// is `"unknown"` because the lending-denom price is past that bound.
     pub liquidation_ltv: String,
     /// Health from [`Self::liquidation_ltv`] (same last-known bound as Liquidate).
     pub liquidation_health: BorrowerHealthResponseV1,

@@ -11,6 +11,8 @@ use crate::storage::{get_contract_state_v1, set_borrower_collateral};
 use crate::tests::fixtures::{fresh_oracle_price, oracle_price_expired_for, stale_oracle_price};
 use crate::tests::query::common::{setup_instantiated, ORACLE, SOME_USER};
 use crate::utils::{
+    drop_unpriceable_collateral, drop_unpriceable_collateral_allowing_stale_lending,
+    drop_unpriceable_for_liquidation, drop_unpriceable_for_liquidation_allowing_stale_lending,
     get_asset_prices_for_borrower, get_asset_prices_for_liquidation, get_price_from_oracle,
 };
 use cosmwasm_std::{
@@ -18,6 +20,7 @@ use cosmwasm_std::{
     SystemResult, WasmQuery,
 };
 use democratized_prime_lib::price_oracle::model::AssetPriceResponseV1;
+use democratized_prime_lib::price_oracle::model::PriceMapResponse;
 use democratized_prime_lib::price_oracle::msg::query::QueryMsg as PriceOracleQueryMsg;
 use provwasm_mocks::mock_provenance_dependencies;
 use std::collections::{BTreeMap, HashMap};
@@ -72,6 +75,284 @@ fn mock_price_oracle(
         }
     };
     deps.querier.mock_querier.update_wasm(handler);
+}
+
+const LENDING_DENOM: &str = "uylds.fcc";
+
+fn borrower_collateral_with_two_assets() -> BorrowerCollateralV1 {
+    let mut amounts = BTreeMap::new();
+    amounts.insert("asset.one".to_string(), 1u128);
+    amounts.insert("asset.two".to_string(), 1u128);
+    BorrowerCollateralV1 { amounts }
+}
+
+#[test]
+fn drop_unpriceable_collateral_keeps_fresh_lending_and_drops_stale_zero_collateral() {
+    let (_deps, env) = setup_instantiated();
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.fresh".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.stale".to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.zero".to_string(),
+        fresh_oracle_price(Decimal256::zero(), env.block.time),
+    );
+
+    drop_unpriceable_collateral(&mut prices, LENDING_DENOM, &env.block.time).unwrap();
+
+    assert!(prices.contains_key(LENDING_DENOM));
+    assert!(prices.contains_key("asset.fresh"));
+    assert!(!prices.contains_key("asset.stale"));
+    assert!(!prices.contains_key("asset.zero"));
+}
+
+#[test]
+fn drop_unpriceable_collateral_errors_on_stale_lending_without_mutating_prices() {
+    let (_deps, env) = setup_instantiated();
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.stale".to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    let before = prices.clone();
+
+    let err = drop_unpriceable_collateral(&mut prices, LENDING_DENOM, &env.block.time).unwrap_err();
+
+    match &err {
+        ContractError::StalePriceDataError { asset_id, .. } => {
+            assert_eq!(asset_id, LENDING_DENOM);
+        }
+        _ => panic!("expected StalePriceDataError, got {:?}", err),
+    }
+    assert_eq!(prices, before);
+}
+
+#[test]
+fn drop_unpriceable_collateral_allowing_stale_lending_removes_stale_lending_and_filters_collateral()
+{
+    let (_deps, env) = setup_instantiated();
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.fresh".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.stale".to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.zero".to_string(),
+        fresh_oracle_price(Decimal256::zero(), env.block.time),
+    );
+
+    let lending_stale = drop_unpriceable_collateral_allowing_stale_lending(
+        &mut prices,
+        LENDING_DENOM,
+        &env.block.time,
+    )
+    .unwrap();
+
+    assert!(lending_stale);
+    assert!(!prices.contains_key(LENDING_DENOM));
+    assert!(prices.contains_key("asset.fresh"));
+    assert!(!prices.contains_key("asset.stale"));
+    assert!(!prices.contains_key("asset.zero"));
+}
+
+#[test]
+fn drop_unpriceable_collateral_missing_lending_denom_returns_not_found() {
+    let (_deps, env) = setup_instantiated();
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+
+    for err in [
+        drop_unpriceable_collateral(&mut prices, LENDING_DENOM, &env.block.time).unwrap_err(),
+        drop_unpriceable_collateral_allowing_stale_lending(
+            &mut prices,
+            LENDING_DENOM,
+            &env.block.time,
+        )
+        .unwrap_err(),
+    ] {
+        match &err {
+            ContractError::NotFoundError { message } => {
+                assert!(message.contains(LENDING_DENOM));
+            }
+            _ => panic!("expected NotFoundError, got {:?}", err),
+        }
+    }
+}
+
+#[test]
+fn drop_unpriceable_for_liquidation_succeeds_when_lending_within_staleness_bound() {
+    let (deps, env) = setup_instantiated();
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    let collateral = borrower_collateral_with_two_assets();
+
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.two".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+
+    let result =
+        drop_unpriceable_for_liquidation(prices.clone(), &env.block.time, &contract, &collateral)
+            .unwrap();
+
+    assert!(result.prices.contains_key(LENDING_DENOM));
+
+    let (result, lending_too_old) = drop_unpriceable_for_liquidation_allowing_stale_lending(
+        prices,
+        &env.block.time,
+        &contract,
+        &collateral,
+    )
+    .unwrap();
+    assert!(!lending_too_old);
+    assert!(result.prices.contains_key(LENDING_DENOM));
+}
+
+#[test]
+fn drop_unpriceable_for_liquidation_errors_when_lending_beyond_staleness_bound() {
+    let (deps, env) = setup_instantiated();
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    let collateral = borrower_collateral_with_two_assets();
+
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        oracle_price_expired_for(
+            Decimal256::one(),
+            env.block.time,
+            DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS + 1,
+        ),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+
+    let err = drop_unpriceable_for_liquidation(prices, &env.block.time, &contract, &collateral)
+        .unwrap_err();
+
+    match &err {
+        ContractError::StalePriceDataError { asset_id, .. } => {
+            assert_eq!(asset_id, LENDING_DENOM);
+        }
+        _ => panic!("expected StalePriceDataError, got {:?}", err),
+    }
+}
+
+#[test]
+fn drop_unpriceable_for_liquidation_allowing_stale_lending_removes_lending_and_classifies_collateral(
+) {
+    let (deps, env) = setup_instantiated();
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    let collateral = borrower_collateral_with_two_assets();
+
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        LENDING_DENOM.to_string(),
+        oracle_price_expired_for(
+            Decimal256::one(),
+            env.block.time,
+            DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS + 1,
+        ),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.two".to_string(),
+        oracle_price_expired_for(
+            Decimal256::one(),
+            env.block.time,
+            DEFAULT_MAX_LIQUIDATION_STALENESS_SECONDS + 1,
+        ),
+    );
+
+    let (result, lending_too_old) = drop_unpriceable_for_liquidation_allowing_stale_lending(
+        prices,
+        &env.block.time,
+        &contract,
+        &collateral,
+    )
+    .unwrap();
+
+    assert!(lending_too_old);
+    assert!(!result.prices.contains_key(LENDING_DENOM));
+    assert!(result.prices.contains_key("asset.one"));
+    assert!(!result.prices.contains_key("asset.two"));
+    assert!(result.unpriceable.contains("asset.two"));
+    assert_eq!(
+        result
+            .unpriceable_last_known
+            .get("asset.two")
+            .unwrap()
+            .display_price_usd,
+        Decimal256::one()
+    );
+}
+
+#[test]
+fn drop_unpriceable_for_liquidation_missing_lending_denom_returns_not_found() {
+    let (deps, env) = setup_instantiated();
+    let contract = get_contract_state_v1(deps.as_ref().storage).unwrap();
+    let collateral = borrower_collateral_with_two_assets();
+
+    let mut prices: PriceMapResponse = HashMap::new();
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+
+    for err in [
+        drop_unpriceable_for_liquidation(prices.clone(), &env.block.time, &contract, &collateral)
+            .unwrap_err(),
+        drop_unpriceable_for_liquidation_allowing_stale_lending(
+            prices,
+            &env.block.time,
+            &contract,
+            &collateral,
+        )
+        .unwrap_err(),
+    ] {
+        match &err {
+            ContractError::NotFoundError { message } => {
+                assert!(message.contains(LENDING_DENOM));
+            }
+            _ => panic!("expected NotFoundError, got {:?}", err),
+        }
+    }
 }
 
 #[test]

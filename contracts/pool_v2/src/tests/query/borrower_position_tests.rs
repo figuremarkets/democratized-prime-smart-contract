@@ -142,10 +142,63 @@ fn get_borrower_position_fails_invalid_address() {
 }
 
 #[test]
-fn get_borrower_position_fails_when_oracle_returns_stale_price() {
+fn get_borrower_position_unknown_health_when_lending_price_stale() {
     let (mut deps, env) = setup_instantiated();
     let mut amounts = std::collections::BTreeMap::new();
     amounts.insert("asset.one".to_string(), 10u128);
+    set_borrower_collateral(
+        deps.as_mut().storage,
+        SOME_USER,
+        &BorrowerCollateralV1 { amounts },
+    )
+    .expect("set borrower collateral");
+    set_scaled_borrow(deps.as_mut().storage, SOME_USER, 5u128).expect("set scaled borrow");
+
+    let mut prices = HashMap::new();
+    prices.insert(
+        "uylds.fcc".to_string(),
+        stale_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    set_oracle_prices(&mut deps, prices);
+
+    let bin = query(
+        deps.as_ref(),
+        env,
+        QueryMsg::GetBorrowerPosition {
+            address: SOME_USER.to_string(),
+        },
+    )
+    .expect("query should succeed when lending price is stale");
+    let res: serde_json::Value = from_json(bin).expect("decode GetBorrowerPosition response");
+
+    // asset.one at $1 with 80% haircut: 10 units = $8.
+    assert_eq!(res["collateral_value_usd"].as_str(), Some("8"));
+    assert!(res["unpriceable_collateral"].as_array().unwrap().is_empty());
+    assert_eq!(res["health"].as_str(), Some("unknown"));
+    assert_eq!(res["loan_to_value"].as_str(), Some("0"));
+    assert_eq!(
+        res["health_unknown_reason"].as_str(),
+        Some("Stale price for lending denom uylds.fcc")
+    );
+    // Lending still within liquidation last-known bound (expired 1s ago vs 3600s grace).
+    assert_eq!(res["liquidation_ltv"].as_str(), Some("0.625"));
+    assert_eq!(res["liquidation_health"].as_str(), Some("healthy"));
+    assert!(res["liquidation_unpriceable_collateral"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn get_borrower_position_stale_lending_drops_stale_collateral() {
+    let (mut deps, env) = setup_instantiated();
+    let mut amounts = std::collections::BTreeMap::new();
+    amounts.insert("asset.one".to_string(), 10u128);
+    amounts.insert("asset.two".to_string(), 10u128);
     set_borrower_collateral(
         deps.as_mut().storage,
         SOME_USER,
@@ -162,6 +215,114 @@ fn get_borrower_position_fails_when_oracle_returns_stale_price() {
         "asset.one".to_string(),
         stale_oracle_price(Decimal256::one(), env.block.time),
     );
+    prices.insert(
+        "asset.two".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    set_oracle_prices(&mut deps, prices);
+
+    let bin = query(
+        deps.as_ref(),
+        env,
+        QueryMsg::GetBorrowerPosition {
+            address: SOME_USER.to_string(),
+        },
+    )
+    .expect("query should succeed when lending price is stale");
+    let res: serde_json::Value = from_json(bin).expect("decode GetBorrowerPosition response");
+
+    let coll = res["collateral"].as_array().unwrap();
+    let by_id = |id: &str| {
+        coll.iter()
+            .find(|c| c["asset_id"] == id)
+            .unwrap_or_else(|| panic!("missing {}", id))
+    };
+    assert_eq!(by_id("asset.one")["satisfiable"], false);
+    assert_eq!(by_id("asset.two")["satisfiable"], true);
+    let unpriceable = res["unpriceable_collateral"].as_array().unwrap();
+    assert_eq!(unpriceable.len(), 1);
+    assert_eq!(unpriceable[0].as_str(), Some("asset.one"));
+    // asset.two not in supported list → haircut 100%; 10 units = $10.
+    assert_eq!(res["collateral_value_usd"].as_str(), Some("10"));
+    assert_eq!(res["health"].as_str(), Some("unknown"));
+    assert_eq!(res["loan_to_value"].as_str(), Some("0"));
+    assert_eq!(
+        res["health_unknown_reason"].as_str(),
+        Some("Stale price for lending denom uylds.fcc")
+    );
+}
+
+#[test]
+fn get_borrower_position_stale_lending_past_liquidation_bound() {
+    let (mut deps, env) = setup_instantiated();
+    let mut amounts = std::collections::BTreeMap::new();
+    amounts.insert("asset.one".to_string(), 1000u128);
+    amounts.insert("asset.two".to_string(), 1000u128);
+    set_borrower_collateral(
+        deps.as_mut().storage,
+        SOME_USER,
+        &BorrowerCollateralV1 { amounts },
+    )
+    .expect("set borrower collateral");
+    set_scaled_borrow(deps.as_mut().storage, SOME_USER, 600u128).expect("set scaled borrow");
+
+    let mut prices = HashMap::new();
+    prices.insert(
+        "uylds.fcc".to_string(),
+        oracle_price_expired_for(Decimal256::one(), env.block.time, 3600),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        oracle_price_expired_for(Decimal256::one(), env.block.time, 3600),
+    );
+    prices.insert(
+        "asset.two".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    set_oracle_prices(&mut deps, prices);
+
+    let bin = query(
+        deps.as_ref(),
+        env,
+        QueryMsg::GetBorrowerPosition {
+            address: SOME_USER.to_string(),
+        },
+    )
+    .expect("query should succeed when lending price is past liquidation bound");
+    let res: serde_json::Value = from_json(bin).expect("decode GetBorrowerPosition response");
+
+    assert_eq!(res["health"].as_str(), Some("unknown"));
+    assert_eq!(res["loan_to_value"].as_str(), Some("0"));
+    assert_eq!(
+        res["health_unknown_reason"].as_str(),
+        Some("Stale price for lending denom uylds.fcc")
+    );
+    assert_eq!(res["liquidation_health"].as_str(), Some("unknown"));
+    assert_eq!(res["liquidation_ltv"].as_str(), Some("0"));
+    let liq_unpriceable = res["liquidation_unpriceable_collateral"]
+        .as_array()
+        .unwrap();
+    assert_eq!(liq_unpriceable.len(), 1);
+    assert_eq!(liq_unpriceable[0].as_str(), Some("asset.one"));
+}
+
+#[test]
+fn get_borrower_position_fails_when_lending_price_missing() {
+    let (mut deps, env) = setup_instantiated();
+    let mut amounts = std::collections::BTreeMap::new();
+    amounts.insert("asset.one".to_string(), 10u128);
+    set_borrower_collateral(
+        deps.as_mut().storage,
+        SOME_USER,
+        &BorrowerCollateralV1 { amounts },
+    )
+    .expect("set borrower collateral");
+
+    let mut prices = HashMap::new();
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
     set_oracle_prices(&mut deps, prices);
 
     let err = query(
@@ -174,12 +335,56 @@ fn get_borrower_position_fails_when_oracle_returns_stale_price() {
     .unwrap_err();
 
     match &err {
-        QueryError::Contract(ContractError::StalePriceDataError { .. }) => {}
-        _ => panic!(
-            "expected StalePriceDataError wrapped in QueryError, got {:?}",
-            err
-        ),
+        QueryError::Contract(ContractError::NotFoundError { .. }) => {}
+        _ => panic!("expected missing lending price error, got {:?}", err),
     }
+}
+
+#[test]
+fn get_borrower_position_fresh_prices_match_strict_ltv_and_health() {
+    let (mut deps, env) = setup_instantiated();
+    let mut amounts = std::collections::BTreeMap::new();
+    amounts.insert("asset.one".to_string(), 1000u128);
+    set_borrower_collateral(
+        deps.as_mut().storage,
+        SOME_USER,
+        &BorrowerCollateralV1 { amounts },
+    )
+    .expect("set borrower collateral");
+    set_scaled_borrow(deps.as_mut().storage, SOME_USER, 400u128).expect("set scaled borrow");
+
+    let mut prices = HashMap::new();
+    prices.insert(
+        "uylds.fcc".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    prices.insert(
+        "asset.one".to_string(),
+        fresh_oracle_price(Decimal256::one(), env.block.time),
+    );
+    set_oracle_prices(&mut deps, prices);
+
+    let bin = query(
+        deps.as_ref(),
+        env,
+        QueryMsg::GetBorrowerPosition {
+            address: SOME_USER.to_string(),
+        },
+    )
+    .expect("query should succeed");
+    let res: serde_json::Value = from_json(bin).expect("decode GetBorrowerPosition response");
+
+    assert_eq!(res["collateral_value_usd"].as_str(), Some("800"));
+    assert_eq!(res["loan_to_value"].as_str(), Some("0.5"));
+    assert_eq!(res["health"].as_str(), Some("healthy"));
+    assert_eq!(res["liquidation_ltv"].as_str(), Some("0.5"));
+    assert_eq!(res["liquidation_health"].as_str(), Some("healthy"));
+    assert!(res["health_unknown_reason"].is_null());
+    assert!(res["unpriceable_collateral"].as_array().unwrap().is_empty());
+    assert!(res["liquidation_unpriceable_collateral"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 /// Stale/missing collateral no longer fails the query. Those denoms stay in `collateral`
