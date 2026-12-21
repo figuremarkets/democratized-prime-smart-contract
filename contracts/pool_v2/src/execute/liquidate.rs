@@ -77,11 +77,12 @@
 use crate::constants::{
     ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BAD_DEBT_LOSS_ALLOCATION,
     ATTRIBUTE_BAD_DEBT_UNDERLYING, ATTRIBUTE_BORROWER, ATTRIBUTE_COLLATERAL_JSON,
-    ATTRIBUTE_DEFICIT_UNDERLYING, ATTRIBUTE_DIRECTED_SALE, ATTRIBUTE_LIQUIDATION_ACCESS,
-    ATTRIBUTE_LIQUIDATOR, ATTRIBUTE_SCALED_AMOUNT, ATTRIBUTE_SWEPT_COLLATERAL_JSON,
+    ATTRIBUTE_DEFICIT_UNDERLYING, ATTRIBUTE_DIRECTED_SALE, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON,
+    ATTRIBUTE_LIQUIDATION_ACCESS, ATTRIBUTE_LIQUIDATOR, ATTRIBUTE_SCALED_AMOUNT,
+    ATTRIBUTE_SWEPT_COLLATERAL_JSON,
 };
 use crate::execute::directed_sale_sync::{
-    sync_directed_sale_after_debt_decrease, ListingAfterDebt,
+    sync_directed_sale_after_debt_decrease, updated_directed_sale_offer_json, ListingAfterDebt,
 };
 use crate::model::directed_sale::{is_live, is_seize_within_offer, subtract_seize};
 use crate::model::error::{illegal_argument, illegal_state, not_found, ContractError};
@@ -518,7 +519,7 @@ pub fn liquidate(
     set_borrower_collateral(deps.storage, borrower_key, &stored_collateral)?;
     // The seize was matched against `stored_offer` before the band check. Shrink only
     // the listing that survived that check, against the collateral and debt just saved.
-    if let Some(offer) = stored_offer {
+    let updated_offer_json = if let Some(offer) = stored_offer.as_ref() {
         let basis = subtract_seize(&offer.amounts, collateral_to_seize);
         let saved_scaled = if bad_debt { 0 } else { new_scaled_debt };
         sync_directed_sale_after_debt_decrease(
@@ -535,7 +536,11 @@ pub fn liquidate(
             },
             Some(&sync_fresh_prices),
         )?;
-    }
+        let after_offer = get_directed_sale_offer(deps.storage, borrower_key)?;
+        updated_directed_sale_offer_json(stored_offer.as_ref(), after_offer.as_ref())
+    } else {
+        None
+    };
 
     let send_coins: Vec<Coin> = outgoing
         .into_iter()
@@ -567,6 +572,9 @@ pub fn liquidate(
             contract.liquidation_access.as_str(),
         )
         .add_attribute(ATTRIBUTE_DIRECTED_SALE, directed_fill.to_string());
+    if let Some(offer_json) = updated_offer_json {
+        res = res.add_attribute(ATTRIBUTE_DIRECTED_SALE_OFFER_JSON, offer_json);
+    }
     if !send_coins.is_empty() {
         res = res.add_message(BankMsg::Send {
             to_address: info.sender.to_string(),

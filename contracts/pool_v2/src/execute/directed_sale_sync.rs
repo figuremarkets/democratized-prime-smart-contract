@@ -252,3 +252,24 @@ fn write_amounts(
         },
     )
 }
+
+/// Returns JSON (`denom -> amount string`, or `"{}"` when cleared) if the stored directed-sale
+/// offer changed between `before` and `after`; `None` when unchanged.
+pub fn updated_directed_sale_offer_json(
+    before: Option<&DirectedSaleOfferV1>,
+    after: Option<&DirectedSaleOfferV1>,
+) -> Option<String> {
+    if before == after {
+        return None;
+    }
+    let amounts: BTreeMap<String, String> = after
+        .map(|offer| {
+            offer
+                .amounts
+                .iter()
+                .map(|(id, amt)| (id.clone(), amt.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(serde_json::to_string(&amounts).unwrap_or_default())
+}

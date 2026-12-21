@@ -1,7 +1,10 @@
 use crate::constants::{
-    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER, ATTRIBUTE_SCALED_AMOUNT,
+    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER,
+    ATTRIBUTE_DIRECTED_SALE_OFFER_JSON, ATTRIBUTE_SCALED_AMOUNT,
 };
-use crate::execute::directed_sale_sync::fit_live_offer_for_borrow;
+use crate::execute::directed_sale_sync::{
+    fit_live_offer_for_borrow, updated_directed_sale_offer_json,
+};
 use crate::model::directed_sale::is_live;
 use crate::model::error::{illegal_argument, illegal_state, invalid_funds, ContractError};
 use crate::response::new_commit_message;
@@ -90,8 +93,9 @@ pub fn borrow(
     )?;
     validate_borrower_is_healthy(health, loan_to_value, &contract)?;
 
-    if let Some(offer) = get_directed_sale_offer(deps.storage, info.sender.as_str())? {
-        if current_scaled == 0 || !is_live(&offer, env.block.time) {
+    let before_offer = get_directed_sale_offer(deps.storage, info.sender.as_str())?;
+    let updated_offer_json = if let Some(offer) = before_offer.as_ref() {
+        if current_scaled == 0 || !is_live(offer, env.block.time) {
             clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
         } else {
             fit_live_offer_for_borrow(
@@ -100,12 +104,16 @@ pub fn borrow(
                 info.sender.as_str(),
                 current_scaled,
                 reserve.borrow_index,
-                offer.amounts,
+                offer.amounts.clone(),
                 offer.expires_at,
                 &asset_prices,
             )?;
         }
-    }
+        let after_offer = get_directed_sale_offer(deps.storage, info.sender.as_str())?;
+        updated_directed_sale_offer_json(before_offer.as_ref(), after_offer.as_ref())
+    } else {
+        None
+    };
 
     set_scaled_borrow(deps.storage, info.sender.as_str(), new_scaled)?;
 
@@ -132,6 +140,9 @@ pub fn borrow(
         .add_attribute(ATTRIBUTE_BORROWER, info.sender.as_str())
         .add_attribute(ATTRIBUTE_AMOUNT, amount.to_string())
         .add_attribute(ATTRIBUTE_SCALED_AMOUNT, scaled_delta.to_string());
+    if let Some(offer_json) = updated_offer_json {
+        res = res.add_attribute(ATTRIBUTE_DIRECTED_SALE_OFFER_JSON, offer_json);
+    }
 
     if commit_funds {
         let commit_msg = new_commit_message(

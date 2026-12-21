@@ -1,8 +1,9 @@
 use crate::constants::{
-    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER, ATTRIBUTE_SCALED_AMOUNT,
+    ATTRIBUTE_ACTION_NAME, ATTRIBUTE_AMOUNT, ATTRIBUTE_BORROWER,
+    ATTRIBUTE_DIRECTED_SALE_OFFER_JSON, ATTRIBUTE_SCALED_AMOUNT,
 };
 use crate::execute::directed_sale_sync::{
-    sync_directed_sale_after_debt_decrease, ListingAfterDebt,
+    sync_directed_sale_after_debt_decrease, updated_directed_sale_offer_json, ListingAfterDebt,
 };
 use crate::model::error::{illegal_argument, illegal_state, ContractError};
 use crate::response::new_commit_message;
@@ -61,32 +62,42 @@ pub fn repay(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response, Con
 
     // A closed loan or an expired listing deletes the row. A smaller live loan clamps the
     // listing to collateral still held, then shrinks it when fresh prices put it above the
-    // payoff cap. A price or math failure keeps the clamped amounts. The repay response is
-    // unchanged.
-    if new_scaled == 0 {
-        clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
-    } else if let Some(offer) = get_directed_sale_offer(deps.storage, info.sender.as_str())? {
-        sync_directed_sale_after_debt_decrease(
-            deps.storage,
-            &deps.querier,
-            env.block.time,
-            &contract,
-            info.sender.as_str(),
-            ListingAfterDebt {
-                new_scaled,
-                borrow_index: reserve.borrow_index,
-                basis: offer.amounts,
-                expires_at: offer.expires_at,
-            },
-            None,
-        )?;
-    }
+    // payoff cap. A price or math failure keeps the clamped amounts. When the stored offer
+    // changes, `directed_sale_offer_json` reports the updated map (or `"{}"` when cleared).
+    let before_offer = get_directed_sale_offer(deps.storage, info.sender.as_str())?;
+    let updated_offer_json = if let Some(offer) = before_offer.as_ref() {
+        if new_scaled == 0 {
+            clear_directed_sale_offer(deps.storage, info.sender.as_str())?;
+        } else {
+            sync_directed_sale_after_debt_decrease(
+                deps.storage,
+                &deps.querier,
+                env.block.time,
+                &contract,
+                info.sender.as_str(),
+                ListingAfterDebt {
+                    new_scaled,
+                    borrow_index: reserve.borrow_index,
+                    basis: offer.amounts.clone(),
+                    expires_at: offer.expires_at,
+                },
+                None,
+            )?;
+        }
+        let after_offer = get_directed_sale_offer(deps.storage, info.sender.as_str())?;
+        updated_directed_sale_offer_json(before_offer.as_ref(), after_offer.as_ref())
+    } else {
+        None
+    };
 
     let mut res = Response::new()
         .add_attribute(ATTRIBUTE_ACTION_NAME, ACTION)
         .add_attribute(ATTRIBUTE_BORROWER, info.sender.as_str())
         .add_attribute(ATTRIBUTE_AMOUNT, repay_underlying.to_string())
         .add_attribute(ATTRIBUTE_SCALED_AMOUNT, scaled_repay.to_string());
+    if let Some(offer_json) = updated_offer_json {
+        res = res.add_attribute(ATTRIBUTE_DIRECTED_SALE_OFFER_JSON, offer_json);
+    }
 
     // Refund excess: user may send more than current debt (e.g. "pay full"); we only apply min.
     if amount > repay_underlying {

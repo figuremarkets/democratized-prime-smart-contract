@@ -2240,3 +2240,127 @@ fn multi_asset_precision_shrink_and_clamp_to_empty() {
         .unwrap()
         .is_none());
 }
+
+fn opt_attr<'a>(res: &'a cosmwasm_std::Response, key: &str) -> Option<&'a str> {
+    res.attributes
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| a.value.as_str())
+}
+
+#[test]
+fn repay_emits_directed_sale_offer_json_only_when_offer_changes() {
+    use crate::constants::ATTRIBUTE_DIRECTED_SALE_OFFER_JSON;
+
+    // No offer stored: attribute is omitted on partial and full repay.
+    let (mut deps, env) = setup_healthy_borrower();
+    let res = repay(&mut deps, &env, 1).unwrap();
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+    let res = repay(&mut deps, &env, 599).unwrap();
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+
+    // Live offer already within cap: unchanged, so attribute is omitted.
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let res = repay(&mut deps, &env, 1).unwrap();
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+
+    // Oversized live offer shrunk by repay: emits updated JSON map.
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let res = repay(&mut deps, &env, 1).unwrap();
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some(format!("{{\"{}\":\"610\"}}", COLLATERAL_DENOM).as_str())
+    );
+
+    // Full repay clears the remaining offer: emits "{}".
+    let res = repay(&mut deps, &env, 599).unwrap();
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some("{}")
+    );
+}
+
+#[test]
+fn borrow_emits_directed_sale_offer_json_only_when_offer_changes() {
+    use crate::constants::ATTRIBUTE_DIRECTED_SALE_OFFER_JSON;
+
+    let borrow_10 = |deps: &mut Deps, env: &Env| {
+        execute(
+            deps.as_mut(),
+            env.clone(),
+            message_info(&Addr::unchecked(BORROWER), &[]),
+            ExecuteMsg::Borrow {
+                amount: Uint128::new(10),
+            },
+        )
+        .unwrap()
+    };
+
+    // No offer stored: attribute is omitted.
+    let (mut deps, env) = setup_healthy_borrower();
+    let res = borrow_10(&mut deps, &env);
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+
+    // Live offer already within cap: unchanged, so attribute is omitted.
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let res = borrow_10(&mut deps, &env);
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+
+    // Oversized live offer shrunk against pre-borrow debt: emits updated JSON map.
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let res = borrow_10(&mut deps, &env);
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some(format!("{{\"{}\":\"612\"}}", COLLATERAL_DENOM).as_str())
+    );
+
+    // Expired offer cleared on borrow: emits "{}".
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let mut later = env.clone();
+    later.block.time = exp;
+    let res = borrow_10(&mut deps, &later);
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some("{}")
+    );
+}
+
+#[test]
+fn liquidate_emits_directed_sale_offer_json_only_when_offer_changes() {
+    use crate::constants::ATTRIBUTE_DIRECTED_SALE_OFFER_JSON;
+
+    // Subset directed fill shrinks the remaining offer: emits updated JSON map.
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(1000), exp).unwrap();
+    let res = liquidate(&mut deps, &env, OWNER, 99, seize(100)).unwrap();
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some(format!("{{\"{}\":\"511\"}}", COLLATERAL_DENOM).as_str())
+    );
+
+    // Exact fill clears the offer: emits "{}".
+    let (mut deps, env) = setup_healthy_borrower();
+    let exp = future(&env);
+    set_offer(&mut deps, &env, BORROWER, seize(100), exp).unwrap();
+    let res = liquidate(&mut deps, &env, OWNER, 99, seize(100)).unwrap();
+    assert_eq!(
+        opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON),
+        Some("{}")
+    );
+
+    // Classic liquidate with no stored offer: attribute is omitted.
+    let (mut deps, env) = setup_liquidatable_borrower();
+    let res = liquidate(&mut deps, &env, OWNER, 374, seize(455)).unwrap();
+    assert_eq!(opt_attr(&res, ATTRIBUTE_DIRECTED_SALE_OFFER_JSON), None);
+}

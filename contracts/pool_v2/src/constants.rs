@@ -30,6 +30,10 @@ pub const ATTRIBUTE_LIQUIDATOR: &str = "liquidator";
 pub const ATTRIBUTE_LIQUIDATION_ACCESS: &str = "liquidation_access";
 /// `"true"` when this Liquidate matched a live directed-sale offer; `"false"` on every classic Liquidate.
 pub const ATTRIBUTE_DIRECTED_SALE: &str = "directed_sale";
+/// Updated directed-sale offer map (denom -> amount string, or `"{}"` when cleared) emitted on
+/// `Repay`, `Borrow`, and `Liquidate` only when sync changed the stored offer. Uses `_json` suffix
+/// for JSON payloads.
+pub const ATTRIBUTE_DIRECTED_SALE_OFFER_JSON: &str = "directed_sale_offer_json";
 /// Seconds in one day, for expressing second-based lifetimes in whole days.
 pub const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// Longest `expires_at` after block time accepted when an adjustment increases an amount.
