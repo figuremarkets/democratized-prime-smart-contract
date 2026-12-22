@@ -5,8 +5,10 @@ use crate::constants::{
     ATTRIBUTE_ACTION_NAME, ATTRIBUTE_APPLIED_JSON, ATTRIBUTE_BORROWER, ATTRIBUTE_EXPIRES_AT,
     ATTRIBUTE_VERSION, DIRECTED_SALE_MAX_LIFETIME_SECONDS, SECONDS_PER_DAY,
 };
-use crate::model::directed_sale::DirectedSaleOfferV1;
-use crate::model::error::{illegal_argument, illegal_state, invalid_funds, ContractError};
+use crate::model::directed_sale::{is_live, DirectedSaleOfferV1};
+use crate::model::error::{
+    illegal_argument, illegal_state, invalid_funds, not_found, ContractError,
+};
 use crate::storage::{
     clear_directed_sale_offer, get_borrower_collateral, get_contract_state_v1,
     get_directed_sale_offer, get_directed_sale_version, get_scaled_borrow, set_directed_sale_offer,
@@ -18,7 +20,9 @@ use std::collections::{BTreeMap, HashSet};
 pub const ACTION: &str = "adjust_directed_collateral_sale";
 
 /// Adjust the sender's outstanding offer, or cancel it when `adjustments` normalizes to empty.
-/// Does not check borrower attributes, so a borrower can always cancel or decrease.
+/// Cancel and decrease require a live offer (`block.time` strictly before `expires_at`).
+/// Increase with no live offer starts from an empty map and ignores expired rows still in storage.
+/// Does not check borrower attributes.
 pub fn adjust_directed_collateral_sale(
     deps: DepsMut,
     env: Env,
@@ -41,7 +45,13 @@ pub fn adjust_directed_collateral_sale(
     );
 
     let requested = normalize_adjustments(adjustments);
+    let current_offer = get_directed_sale_offer(deps.storage, borrower)?;
+    let live_offer = current_offer
+        .as_ref()
+        .filter(|offer| is_live(offer, env.block.time));
+
     if requested.is_empty() {
+        ensure!(live_offer.is_some(), not_found("directed sale offer"));
         clear_directed_sale_offer(deps.storage, borrower)?;
         set_directed_sale_version(deps.storage, borrower, version)?;
         return Ok(response(borrower, &BTreeMap::new(), "0", version));
@@ -72,11 +82,12 @@ pub fn adjust_directed_collateral_sale(
         );
     }
 
-    let current_offer = get_directed_sale_offer(deps.storage, borrower)?;
-    let mut outstanding: BTreeMap<String, Uint128> = current_offer
-        .as_ref()
-        .map(|o| o.amounts.clone())
-        .unwrap_or_default();
+    if !any_increase {
+        ensure!(live_offer.is_some(), not_found("directed sale offer"));
+    }
+
+    let mut outstanding: BTreeMap<String, Uint128> =
+        live_offer.map(|o| o.amounts.clone()).unwrap_or_default();
     let mut applied: BTreeMap<String, Int128> = BTreeMap::new();
 
     let supported_ids: HashSet<_> = contract
@@ -139,10 +150,9 @@ pub fn adjust_directed_collateral_sale(
     let offer_expires_at = if any_increase {
         expires_at
     } else {
-        current_offer
-            .as_ref()
-            .map(|o| o.expires_at)
-            .ok_or_else(|| illegal_state("outstanding directed sale missing expiry"))?
+        live_offer
+            .expect("live offer checked before decrease")
+            .expires_at
     };
 
     let offer = DirectedSaleOfferV1 {
